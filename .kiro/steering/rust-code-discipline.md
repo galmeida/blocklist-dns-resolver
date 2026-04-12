@@ -5,6 +5,10 @@ fileMatchPattern: ["**/*.rs", "Cargo.toml", ".kiro/specs/**/design.md", ".kiro/s
 
 # Rust: Code Discipline
 
+## Preconditions
+
+All new code must pass `cargo fmt`, `cargo clippy`, and `cargo clippy --tests` before merging. When the crate uses features, verify clippy covers all paths with `--all-features`.
+
 ## `Self` in impl blocks
 
 Use `Self` for return types, parameter types, and variant construction inside `impl` blocks (`Self::Variant`, `-> Self`). Exception: do not use `Self::AssociatedType` to *construct* values — use the concrete type so the reader knows which fields and methods are available.

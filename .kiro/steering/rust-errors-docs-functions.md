@@ -28,3 +28,11 @@ Module files must open with `//!` (module-level doc comment), not `//`. Every pu
 ## Function discipline
 
 Any expression returning `()` or `!` must end with a semicolon. If a `Result<()>`-returning function's last call also returns `Result<()>`, use `?` + explicit `Ok(())` rather than returning the call directly. Empty `match` arms that return `()` use `=> {}` not `=> ()`. When a generic lifetime parameter can be elided, replace it with `'_`. When a generic type parameter is used only once and isn't complex, use `impl Trait`. For unused parameters in default trait implementations, add `let _ = param;` lines — do not prefix with `_` or use `#[allow(unused_variables)]`.
+
+## Generic type parameter constraints
+
+Only introduce strictly-necessary constraints on `impl` blocks. If angle-bracket constraint declarations exceed 30 characters, move all constraints into a `where` clause. Always communicate the presence of lifetimes — prefer `MyRef<'_>` over `MyRef`.
+
+## Builder discipline
+
+Builder methods must take `self` ownership rather than `&mut self` to encourage simple data flow. The builder type `MyTypeBuilder` must not have a public constructor — access is via `MyType::builder()` only. The `.build()` method must be fallible (`Result`).
