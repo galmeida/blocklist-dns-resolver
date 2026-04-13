@@ -70,6 +70,12 @@ cat domains.txt | blocklist-dns-resolver
 cat domains.txt | blocklist-dns-resolver --threads 50 --exclude exclusions.txt --log-level info
 ```
 
+**With a custom upstream DNS server:**
+
+```sh
+cat domains.txt | blocklist-dns-resolver --server <dns-server> --exclude exclusions.txt
+```
+
 ### Options
 
 | Flag | Default | Description |
@@ -77,6 +83,7 @@ cat domains.txt | blocklist-dns-resolver --threads 50 --exclude exclusions.txt -
 | `--threads` / `-t` | `10` | Number of domains resolved concurrently |
 | `--exclude` / `-e` | — | Path to an exclusion list file (see below) |
 | `--log-level` | `error` | Verbosity of diagnostic output: `error`, `warn`, `info`, `debug`, `trace`, `none` |
+| `--server` / `-s` | system resolver | Upstream DNS server, bypassing the system resolver. Accepts an IP with optional port (default 53): `<ipv4>`, `<ipv4>:<port>`, `<ipv6>`, `[<ipv6>]:<port>` |
 | `--quiet` / `-q` | — | Suppress all stderr output including the summary (alias for `--log-level none`) |
 
 ### Exit codes
@@ -90,6 +97,16 @@ cat domains.txt | blocklist-dns-resolver --threads 50 --exclude exclusions.txt -
 | `4` | CNAME chain error (cycle or depth exceeded) |
 | `5` | Multiple error types (batch mode) |
 | `6` | Internal error |
+
+## Running behind a DNS filter
+
+If your system resolver is a filtering DNS service such as Pi-hole, AdGuard Home, or a similar ad/malware blocker, this tool may produce incomplete or incorrect results. Filtering resolvers deliberately block resolution of domains associated with ads, trackers, and other unwanted services, which is precisely the category of domains this tool is designed to resolve. When a domain is intercepted by a filter, the correct IP address may not be returned, leading to gaps or inaccurate entries in your blocklist. To avoid this, use `--server` to point the tool at an unfiltered upstream resolver for the duration of the run:
+
+```sh
+cat domains.txt | blocklist-dns-resolver --server <public-dns-server> --exclude exclusions.txt
+```
+
+This directs all DNS queries to the specified server, bypassing your system resolver entirely, while your normal filtering configuration remains unaffected.
 
 ## IP and CIDR passthrough
 

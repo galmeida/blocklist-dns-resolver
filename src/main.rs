@@ -321,13 +321,27 @@ async fn main() {
     let metrics = Arc::new(Metrics::new());
     metrics.start_timer();
 
-    let resolver = match resolver::build_resolver() {
-        Ok(r) => Arc::new(r),
-        Err(err) => {
-            let (message, _) = error::handle_error(&err);
-            tracing::error!("{message}");
-            std::process::exit(1);
-        }
+    let resolver = match &args.server {
+        Some(addr) => match resolver::parse_dns_server_address(addr) {
+            Ok(sock) => {
+                let r = resolver::build_resolver_with_server(sock);
+                tracing::info!("using custom DNS server: {sock}");
+                Arc::new(r)
+            }
+            Err(err) => {
+                let (message, exit_code) = error::handle_error(&err);
+                tracing::error!("{message}");
+                std::process::exit(exit_code);
+            }
+        },
+        None => match resolver::build_resolver() {
+            Ok(r) => Arc::new(r),
+            Err(err) => {
+                let (message, _) = error::handle_error(&err);
+                tracing::error!("{message}");
+                std::process::exit(1);
+            }
+        },
     };
 
     let mut exclusions = match &args.exclude {
@@ -635,7 +649,7 @@ mod tests {
                     .collect();
                 let ipv6_addresses = v6_bytes
                     .into_iter()
-                    .map(|b| std::net::Ipv6Addr::from(b))
+                    .map(std::net::Ipv6Addr::from)
                     .collect();
                 ResolveResult {
                     ipv4_addresses,

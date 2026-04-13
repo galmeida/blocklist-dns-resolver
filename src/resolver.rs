@@ -1,9 +1,10 @@
 //! DNS resolution logic module
 
 use std::collections::HashSet;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
+use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig};
 use hickory_resolver::proto::rr::record_data::RData;
 use hickory_resolver::proto::rr::RecordType;
 use hickory_resolver::proto::ProtoErrorKind;
@@ -263,6 +264,46 @@ pub fn build_resolver() -> Result<Resolver<TokioConnectionProvider>, ResolveErro
     Ok(Resolver::builder_tokio()
         .map_err(|e| ResolveError::internal_error(&format!("{e}")))?
         .build())
+}
+
+/// Call this to convert the raw `--server` flag value into a `SocketAddr`
+/// before constructing the custom resolver.
+///
+/// Accepts four formats:
+/// - Bare IPv4: `9.9.9.9` (default port 53)
+/// - IPv4 with port: `9.9.9.9:5353`
+/// - Bare IPv6: `2620:fe::fe` (default port 53)
+/// - Bracketed IPv6 with port: `[2620:fe::fe]:53`
+///
+/// Returns an `InternalError` for malformed addresses.
+pub(crate) fn parse_dns_server_address(addr: &str) -> Result<SocketAddr, ResolveError> {
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        return Ok(sock);
+    }
+    if let Ok(ip) = addr.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, 53));
+    }
+    Err(ResolveError::internal_error(&format!(
+        "cannot parse DNS server address '{addr}': expected an IP address or socket address"
+    )))
+}
+
+/// Call this when `--server` is provided to direct all DNS queries to a
+/// specific upstream server instead of the system resolver.
+///
+/// Constructs a `Resolver` with UDP and TCP name-server entries pointing
+/// at the given socket address, using default `ResolverOpts`.
+pub fn build_resolver_with_server(
+    sock: SocketAddr,
+) -> Resolver<TokioConnectionProvider> {
+    let name_servers = NameServerConfigGroup::from_ips_clear(
+        &[sock.ip()],
+        sock.port(),
+        true,
+    );
+    let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
+    Resolver::builder_with_config(config, TokioConnectionProvider::default())
+        .build()
 }
 
 /// Resolves the given domain name to its IPv4 and IPv6 addresses, following CNAME chains.
@@ -610,7 +651,7 @@ mod tests {
                     break;
                 }
                 let budget = remaining - dot_cost;
-                let label_len = budget.min(63).max(1);
+                let label_len = budget.clamp(1, 63);
                 parts.push("a".repeat(label_len));
                 remaining -= label_len + dot_cost;
             }
@@ -681,7 +722,7 @@ mod tests {
         fn prop_oversized_labels_rejected(
             label_len in 64u32..200u32,
         ) {
-            let label: String = std::iter::repeat('a').take(label_len as usize).collect();
+            let label = "a".repeat(label_len as usize);
             let domain = format!("{label}.com");
             let result = validate_domain(&domain);
             prop_assert!(result.is_err(), "Expected InvalidDomain for label of length {label_len}: {domain}");
@@ -1387,6 +1428,116 @@ mod tests {
                 format!("{}", err), error_msg,
                 "Returned error should be from the final attempt"
             );
+        }
+    }
+
+    // ---- Unit Tests for DNS server address parsing and resolver construction (Task 2.3) ----
+
+    /// Validates: Requirements 2.1, 5.1
+    /// Justification: Confirms that a bare IPv4 address is parsed with default
+    /// port 53. Without this test, a regression could silently assign the wrong
+    /// default port, causing queries to fail against standard DNS servers.
+    #[test]
+    fn test_dns_server_parse_bare_ipv4() {
+        let result = parse_dns_server_address("9.9.9.9").unwrap();
+        assert_eq!(result, "9.9.9.9:53".parse::<SocketAddr>().unwrap());
+    }
+
+    /// Validates: Requirements 2.2, 5.1
+    /// Justification: Confirms that an IPv4 address with an explicit port
+    /// preserves the user-specified port. Without this test, the parser could
+    /// silently override the port with the default, breaking non-standard
+    /// server configurations.
+    #[test]
+    fn test_dns_server_parse_ipv4_with_port() {
+        let result = parse_dns_server_address("9.9.9.9:5353").unwrap();
+        assert_eq!(result, "9.9.9.9:5353".parse::<SocketAddr>().unwrap());
+    }
+
+    /// Validates: Requirements 2.3, 5.1
+    /// Justification: Confirms that a bare IPv6 address is parsed with default
+    /// port 53. Without this test, IPv6-only users could silently get the wrong
+    /// port or a parse failure.
+    #[test]
+    fn test_dns_server_parse_bare_ipv6() {
+        let result = parse_dns_server_address("2620:fe::fe").unwrap();
+        assert_eq!(result, "[2620:fe::fe]:53".parse::<SocketAddr>().unwrap());
+    }
+
+    /// Validates: Requirements 2.4, 5.1
+    /// Justification: Confirms that a bracketed IPv6 address with explicit port
+    /// is parsed correctly. Without this test, the bracketed format could be
+    /// rejected or the port silently overridden.
+    #[test]
+    fn test_dns_server_parse_bracketed_ipv6_with_port() {
+        let result = parse_dns_server_address("[2620:fe::fe]:53").unwrap();
+        assert_eq!(result, "[2620:fe::fe]:53".parse::<SocketAddr>().unwrap());
+    }
+
+    /// Validates: Requirements 2.5, 5.1
+    /// Justification: Confirms that a non-IP string returns InternalError
+    /// containing the original input. Without this test, malformed addresses
+    /// could produce confusing errors or silently succeed.
+    #[test]
+    fn test_dns_server_parse_invalid_returns_internal_error() {
+        let result = parse_dns_server_address("not-an-ip");
+        match result {
+            Err(ResolveError::InternalError(msg)) => {
+                assert!(
+                    msg.contains("not-an-ip"),
+                    "Error message should contain the input 'not-an-ip', got: {msg}"
+                );
+            }
+            other => panic!("Expected Err(InternalError), got {other:?}"),
+        }
+    }
+
+    /// Validates: Requirements 3.1, 3.3, 3.4
+    /// Justification: Confirms that `build_resolver_with_server` constructs a
+    /// resolver without error for a valid address. Without this test, resolver
+    /// construction regressions could go undetected until runtime.
+    #[test]
+    fn test_dns_server_build_resolver_with_server_succeeds() {
+        let sock = parse_dns_server_address("9.9.9.9").unwrap();
+        let _resolver = build_resolver_with_server(sock);
+    }
+
+    // ---- Property-Based Test for Property 1: Bare IP address parsing defaults to port 53 ----
+
+    // Feature: custom-dns-server, Property 1: Bare IP address parsing defaults to port 53
+    // **Validates: Requirements 2.1, 2.3**
+    // Generates random IpAddr values (both IPv4 and IPv6), formats them as bare
+    // strings, parses with parse_dns_server_address, and asserts the IP matches
+    // the original and the port defaults to 53.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+        #[test]
+        fn prop_bare_ip_defaults_to_port_53(ip in any::<IpAddr>()) {
+            let formatted = format!("{ip}");
+            let sock = parse_dns_server_address(&formatted).unwrap();
+            prop_assert_eq!(sock.ip(), ip);
+            prop_assert_eq!(sock.port(), 53);
+        }
+    }
+
+    // ---- Property-Based Test for Property 2: IP-with-port address parsing round-trip ----
+
+    // Feature: custom-dns-server, Property 2: IP-with-port address parsing round-trip
+    // **Validates: Requirements 2.2, 2.4**
+    // Generates random IpAddr + u16 port pairs (1–65535), formats with explicit
+    // port (ip:port for IPv4, [ip]:port for IPv6), parses with
+    // parse_dns_server_address, and asserts both IP and port match the originals.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+        #[test]
+        fn prop_ip_with_port_round_trip(ip in any::<IpAddr>(), port in 1u16..=65535u16) {
+            let formatted = match ip {
+                IpAddr::V4(_) => format!("{ip}:{port}"),
+                IpAddr::V6(_) => format!("[{ip}]:{port}"),
+            };
+            let sock = parse_dns_server_address(&formatted).unwrap();
+            prop_assert_eq!(sock.ip(), ip);
+            prop_assert_eq!(sock.port(), port);
         }
     }
 }

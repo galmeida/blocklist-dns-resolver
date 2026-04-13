@@ -45,6 +45,12 @@ pub struct Cli {
     /// Suppress all stderr output including the execution summary.
     #[arg(short = 'q', long = "quiet", conflicts_with = "log_level")]
     pub quiet: bool,
+
+    /// Upstream DNS server, bypassing the system resolver.
+    /// Accepts an IP address with optional port (default port: 53).
+    /// Examples: 9.9.9.9, 9.9.9.9:53, 2620:fe::fe, [2620:fe::fe]:53
+    #[arg(long = "server", short = 's', value_name = "ADDR")]
+    pub server: Option<String>,
 }
 
 /// Parses the command-line arguments into a [`Cli`] configuration.
@@ -57,8 +63,10 @@ pub fn parse_args() -> Cli {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use clap::CommandFactory;
+    use proptest::prelude::*;
+
+    use super::*;
 
     /// Validates: Requirement 1.2
     /// Justification: Confirms the CLI accepts a single positional domain argument
@@ -300,5 +308,80 @@ mod tests {
     fn test_quiet_short_conflicts_with_log_level() {
         let result = Cli::try_parse_from(["blocklist-dns-resolver", "-q", "--log-level", "warn"]);
         assert!(result.is_err(), "-q and --log-level must conflict");
+    }
+
+    /// Validates: Requirements 1.1, 1.2, 7.1, 7.2, 7.3
+    /// Justification: Confirms `--server 9.9.9.9` stores the raw address
+    /// string as `Some("9.9.9.9")` with no transformation. This is the
+    /// primary long-form usage path for specifying a custom DNS server.
+    #[test]
+    fn test_server_long_flag() {
+        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "--server", "9.9.9.9"]).unwrap();
+        assert_eq!(cli.server, Some("9.9.9.9".to_string()));
+    }
+
+    /// Validates: Requirements 1.1, 1.2, 1.5
+    /// Justification: Confirms `-s 9.9.9.9` (short alias) stores the raw
+    /// address string identically to the long form. Users expect `-s` to be
+    /// a convenient shorthand for `--server`.
+    #[test]
+    fn test_server_short_flag() {
+        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "-s", "9.9.9.9"]).unwrap();
+        assert_eq!(cli.server, Some("9.9.9.9".to_string()));
+    }
+
+    /// Validates: Requirements 1.3
+    /// Justification: Confirms that omitting `--server` yields `None`,
+    /// preserving the default system resolver behavior.
+    #[test]
+    fn test_server_omitted() {
+        let cli = Cli::try_parse_from(["blocklist-dns-resolver"]).unwrap();
+        assert!(cli.server.is_none(), "server should be None when --server is omitted");
+    }
+
+    /// Validates: Requirements 1.4, 1.5, 7.1, 7.2, 7.3
+    /// Justification: Confirms the help text documents the `--server` flag
+    /// with its short form `-s`, value name `ADDR`, example address formats,
+    /// and the "system resolver" bypass description. Users rely on `--help`
+    /// to discover accepted formats.
+    #[test]
+    fn test_help_contains_server_flag() {
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("-s"), "Help should contain short flag -s");
+        assert!(help.contains("--server"), "Help should contain long flag --server");
+        assert!(help.contains("ADDR"), "Help should contain value name ADDR");
+        assert!(help.contains("9.9.9.9"), "Help should contain IPv4 example");
+        assert!(help.contains("9.9.9.9:53"), "Help should contain IPv4-with-port example");
+        assert!(help.contains("2620:fe::fe"), "Help should contain IPv6 example");
+        assert!(help.contains("[2620:fe::fe]:53"), "Help should contain bracketed IPv6 example");
+        assert!(help.contains("system resolver"), "Help should mention system resolver bypass");
+    }
+
+    // Feature: custom-dns-server, Property 4: CLI raw string preservation
+    // **Validates: Requirements 1.2**
+    //
+    // For any non-empty string passed via `--server`, `Cli.server` equals
+    // `Some` of that exact string with no transformation.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+        #[test]
+        fn prop_cli_raw_string_preservation(input in ".+") {
+            let result = Cli::try_parse_from([
+                "blocklist-dns-resolver",
+                &format!("--server={input}"),
+            ]);
+            match result {
+                Ok(cli) => prop_assert_eq!(cli.server, Some(input)),
+                Err(e) => {
+                    let kind = e.kind();
+                    prop_assert!(
+                        kind == clap::error::ErrorKind::InvalidValue
+                            || kind == clap::error::ErrorKind::UnknownArgument
+                            || kind == clap::error::ErrorKind::InvalidSubcommand,
+                        "unexpected clap error kind {kind:?}: {e}"
+                    );
+                }
+            }
+        }
     }
 }
