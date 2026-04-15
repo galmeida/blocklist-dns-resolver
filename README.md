@@ -246,54 +246,29 @@ Failed:    47 input domains (39 DNS server, 8 network)
 Time:      34.2s
 ```
 
+
 ## Building a blocklist with a shell script
 
-The following script downloads domain lists from two public threat intelligence
-sources, resolves them to IPs, and writes a blocklist file. It is suitable for
-use as a cron job.
+The repository includes [`build-doh-blocklist.sh`](build-doh-blocklist.sh), a
+sample script that downloads domain lists from two public DNS-over-HTTPS
+server blocklists, resolves them to IPs, and writes a blocklist file. It is
+designed for unattended cron execution:
 
-> **Note:** This is a sample script provided for illustration purposes. It most
-> likely contains bugs and is not intended to be used as-is in production.
+- All diagnostics are logged to syslog under the `dns-blocklist` tag
+- Temporary files are cleaned up via trap handlers on any exit path
+- Download and resolver failures abort the run immediately
+- The output file is replaced atomically so the firewall never sees a partial write
+- No stdout output on success; stderr output only on errors
 
-```sh
-#!/bin/sh
+Before running the script, open it and edit the configuration variables at the
+top to match your system:
 
-# Path to the blocklist-dns-resolver binary
-RESOLVER="/usr/local/bin/blocklist-dns-resolver"
-
-# IPs matching these entries will be excluded from the blocklist.
-# See the "Exclusion list" section above for the supported format.
-EXCLUDE_LIST="/etc/dns-blocklist/exclusions.txt"
-
-# Output file loaded by your firewall
-OUTPUT="/etc/dns-blocklist/blocklist.txt"
-
-# Temporary working directory
-workdir=$(mktemp -d)
-domains="$workdir/domains.txt"
-resolved="$workdir/resolved.txt"
-
-# Download domain lists from public threat intelligence feeds
-# https://github.com/dibdot/DoH-IP-blocklists
-curl -sf "https://raw.githubusercontent.com/dibdot/DoH-IP-blocklists/master/doh-domains.txt" >> "$domains"
-# https://github.com/hagezi/dns-blocklists
-curl -sf "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/domains/doh.txt" >> "$domains"
-
-# Resolve domains to IPs, applying the exclusion list
-cat "$domains" | "$RESOLVER" \
-    --threads 50 \
-    --exclude "$EXCLUDE_LIST" \
-    --log-level info \
-    > "$resolved"
-
-# Write the final blocklist with a header
-{
-    echo "# DNS blocklist — generated $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
-    cat "$resolved"
-} > "$OUTPUT"
-
-rm -rf "$workdir"
-```
+| Variable | Description |
+|----------|-------------|
+| `RESOLVER` | Path to the `blocklist-dns-resolver` binary |
+| `EXCLUDE_LIST` | Path to the IP/domain exclusion list file |
+| `OUTPUT` | Path to the output blocklist file loaded by the firewall |
+| `SOURCES` | Upstream domain list URLs (one per line in a quoted string) |
 
 **Sample exclusion list** (`/etc/dns-blocklist/exclusions.txt`):
 
@@ -314,11 +289,22 @@ cdn.example.com           # do not block, used by legitimate services
 ### Running on a schedule
 
 Add the script to cron to keep the blocklist current. The example below runs
-daily at 3 AM and logs output to syslog:
+every six hours. No output redirection is needed because the script logs all
+diagnostics to syslog internally and produces no stdout output on success:
 
 ```
-0 3 * * * /etc/dns-blocklist/update-blocklist.sh 2>&1 | logger -t dns-blocklist
+0 */6 * * * /etc/dns-blocklist/build-doh-blocklist.sh
 ```
+
+All diagnostic messages are logged to syslog under the `dns-blocklist` tag.
+You can view them with:
+
+```sh
+journalctl -t dns-blocklist
+```
+
+Or on systems using traditional syslog, grep for the tag in `/var/log/syslog`
+or `/var/log/messages`.
 
 After the blocklist file is updated, configure your firewall to reload it. On
 OPNsense this can be done by calling the alias reload API endpoint from the same
