@@ -150,6 +150,11 @@ CIDR to the firewall that contains IPs the user explicitly protected.
 Bare IP passthrough entries use the existing single-IP exclusion check
 (`find_cidr_match`), identical to how resolved IPs are checked.
 
+Passthrough entries are not deduplicated against resolved IPs. If a bare IP
+`1.2.3.4` appears in the input and a domain also resolves to `1.2.3.4`, both
+produce their own output line. Each passthrough entry is emitted independently
+of the resolved results.
+
 > **Note:** Passthrough classification applies only to stdin batch mode. The
 > single positional argument (`blocklist-dns-resolver example.com`) is always treated as a
 > domain name.
@@ -189,6 +194,19 @@ with the source domain as a comment:
 192.0.2.1                 # dns.example.com
 192.0.2.2                 # dns.example.com
 2001:db8::1               # dns.example.com
+```
+
+When multiple domains resolve to the same IP, the output is collapsed into a
+single line with all domain names comma-separated in the comment:
+
+```
+104.16.132.229                          # cdn.example.com, cdn.example.org
+```
+
+Excluded IPs that appear across multiple domains are similarly collapsed:
+
+```
+# 104.21.0.0 - excluded: 104.21.0.0/16 (cdn.example.com, cdn.example.org)
 ```
 
 Stderr is reserved for diagnostic output and never mixed into stdout, so the
@@ -267,7 +285,7 @@ After every run (unless `--quiet` is set), a summary is printed to stderr:
 
 ```
 Resolved:  3847 domains, 9203 IPs
-Dedup:     312 entries removed
+Dedup:     312 input entries removed, 87 duplicate IPs collapsed
 Excluded:  142 IPs (3 domains, 2 CIDR)
 Passthrough: 5 IPs, 2 CIDRs
 Failed:    47 input domains (39 DNS server, 8 network)

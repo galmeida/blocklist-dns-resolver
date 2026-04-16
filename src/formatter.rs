@@ -83,6 +83,28 @@ pub fn format_output(result: &ResolveResult, domain: &str, exclusions: &Exclusio
     output
 }
 
+/// Use this when rendering a single IP with one or more associated domains
+/// after the dedup phase has collapsed duplicate IPs.
+///
+/// Looks up the IP against the exclusion config via `find_cidr_match`. When
+/// excluded, renders a commented exclusion line with all domains in the
+/// parenthetical field. When not excluded, renders a padded IP line with
+/// domains comma-separated in the comment field.
+pub fn format_ip_line(addr: IpAddr, domains: &[String], exclusions: &ExclusionConfig) -> String {
+    let domain_list = domains.join(", ");
+    if let Some(cidr_entry) = exclusions.find_cidr_match(addr) {
+        let entry = &cidr_entry.original_text;
+        if cidr_entry.comment.is_empty() {
+            format!("# {addr} - excluded: {entry} ({domain_list})")
+        } else {
+            let comment = &cidr_entry.comment;
+            format!("# {addr} - excluded: {entry} ({domain_list}) [{comment}]")
+        }
+    } else {
+        format!("{addr:<width$} # {domain_list}", width = MAX_IPV6_LEN)
+    }
+}
+
 /// Formats a passthrough entry (bare IP or CIDR) for stdout output.
 ///
 /// Use this when rendering an input line that bypasses DNS resolution.
@@ -969,5 +991,93 @@ mod tests {
             output,
             "# 10.1.0.0/16 - excluded: 10.0.0.0/8 (10.1.0.0/16) [internal range]"
         );
+    }
+
+    // ---------------------------------------------------------------
+    // format_ip_line tests
+    // ---------------------------------------------------------------
+
+    /// Single non-excluded domain produces the standard padded IP line,
+    /// identical to the existing single-domain format.
+    #[test]
+    fn test_format_ip_line_single_non_excluded() {
+        let addr: IpAddr = "93.184.216.34".parse().unwrap();
+        let domains = vec!["example.com".to_string()];
+        let output = format_ip_line(addr, &domains, &ExclusionConfig::empty());
+        assert_eq!(output, "93.184.216.34                           # example.com");
+    }
+
+    /// Multiple non-excluded domains are comma-separated in the comment.
+    #[test]
+    fn test_format_ip_line_multi_non_excluded() {
+        let addr: IpAddr = "1.2.3.4".parse().unwrap();
+        let domains = vec![
+            "alpha.com".to_string(),
+            "beta.org".to_string(),
+            "gamma.net".to_string(),
+        ];
+        let output = format_ip_line(addr, &domains, &ExclusionConfig::empty());
+        assert_eq!(output, "1.2.3.4                                 # alpha.com, beta.org, gamma.net");
+    }
+
+    /// Single excluded domain with a comment includes the bracket section.
+    #[test]
+    fn test_format_ip_line_single_excluded_with_comment() {
+        let addr: IpAddr = "10.0.0.1".parse().unwrap();
+        let domains = vec!["example.com".to_string()];
+        let mut exclusions = ExclusionConfig::empty();
+        exclusions.cidr_entries.push(CidrEntry {
+            network: IpNet::new(addr, 32).unwrap(),
+            original_text: "10.0.0.0/8".into(),
+            comment: "private range".into(),
+        });
+        let output = format_ip_line(addr, &domains, &exclusions);
+        assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.0/8 (example.com) [private range]");
+    }
+
+    /// Single excluded domain without a comment omits the bracket section.
+    #[test]
+    fn test_format_ip_line_single_excluded_no_comment() {
+        let addr: IpAddr = "10.0.0.1".parse().unwrap();
+        let domains = vec!["example.com".to_string()];
+        let mut exclusions = ExclusionConfig::empty();
+        exclusions.cidr_entries.push(CidrEntry {
+            network: IpNet::new(addr, 32).unwrap(),
+            original_text: "10.0.0.1".into(),
+            comment: String::new(),
+        });
+        let output = format_ip_line(addr, &domains, &exclusions);
+        assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.1 (example.com)");
+    }
+
+    /// Multiple excluded domains with a comment are comma-separated in
+    /// the parenthetical, followed by the bracket section.
+    #[test]
+    fn test_format_ip_line_multi_excluded_with_comment() {
+        let addr: IpAddr = "10.0.0.1".parse().unwrap();
+        let domains = vec!["alpha.com".to_string(), "beta.org".to_string()];
+        let mut exclusions = ExclusionConfig::empty();
+        exclusions.cidr_entries.push(CidrEntry {
+            network: IpNet::new(addr, 32).unwrap(),
+            original_text: "10.0.0.0/8".into(),
+            comment: "CDN".into(),
+        });
+        let output = format_ip_line(addr, &domains, &exclusions);
+        assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.0/8 (alpha.com, beta.org) [CDN]");
+    }
+
+    /// Multiple excluded domains without a comment omit the bracket section.
+    #[test]
+    fn test_format_ip_line_multi_excluded_no_comment() {
+        let addr: IpAddr = "2001:db8::1".parse().unwrap();
+        let domains = vec!["a.com".to_string(), "b.com".to_string(), "c.com".to_string()];
+        let mut exclusions = ExclusionConfig::empty();
+        exclusions.cidr_entries.push(CidrEntry {
+            network: IpNet::new(addr, 128).unwrap(),
+            original_text: "2001:db8::/32".into(),
+            comment: String::new(),
+        });
+        let output = format_ip_line(addr, &domains, &exclusions);
+        assert_eq!(output, "# 2001:db8::1 - excluded: 2001:db8::/32 (a.com, b.com, c.com)");
     }
 }

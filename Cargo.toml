@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 hickory-resolver = "0.25"
+indexmap = "2"
 ipnet = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "fs", "time"] }
 tracing = "0.1"

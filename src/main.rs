@@ -14,16 +14,16 @@ use std::time::Duration;
 
 use hickory_resolver::name_server::TokioConnectionProvider;
 use hickory_resolver::Resolver;
+use indexmap::IndexMap;
+use ipnet::IpNet;
 use tokio::sync::Semaphore;
 use tracing::Level;
 use tracing_subscriber::{filter::Targets, prelude::*};
 
-use ipnet::IpNet;
-
 use crate::cli::LogLevel;
 use crate::error::ResolveError;
 use crate::exclusion::{CidrEntry, ExclusionReason, matches_wildcard};
-use crate::formatter::format_passthrough_entry;
+use crate::formatter::{format_ip_line, format_passthrough_entry};
 use crate::metrics::Metrics;
 use crate::resolver::ResolveResult;
 use crate::stdin_reader::InputEntry;
@@ -113,20 +113,58 @@ fn propagate_wildcard_ips(
     }
 }
 
-/// Formats and prints all results in the order of the provided results slice,
-/// returning the aggregated exit code.
+/// Builds an IP-to-domains map from the batch resolution results, collapsing
+/// duplicate IPs so each unique address maps to all domains that resolved to it.
 ///
-/// For each result:
-/// 1. Emit warnings to stderr
-/// 2. Format output using the finalized ExclusionConfig
-/// 3. Print to stdout (success) or stderr (error)
-/// 4. Collect non-zero exit codes
-fn format_and_print_results(
+/// Use this after `propagate_wildcard_ips` and before the formatting/printing
+/// phase to deduplicate resolved IPs across domains. The returned `IndexMap`
+/// preserves first-occurrence order: IPs appear in the order they were first
+/// seen when scanning results (IPv4 before IPv6 within each result). Error
+/// results are skipped.
+fn dedup_resolved_ips(
+    results: &[(String, Result<ResolveResult, ResolveError>)],
+    metrics: &Arc<Metrics>,
+) -> IndexMap<IpAddr, Vec<String>> {
+    let mut map: IndexMap<IpAddr, Vec<String>> = IndexMap::new();
+    let mut total_ip_occurrences: u64 = 0;
+    for (domain, result) in results {
+        if let Ok(resolve_result) = result {
+            for addr in &resolve_result.ipv4_addresses {
+                total_ip_occurrences += 1;
+                map.entry(IpAddr::V4(*addr))
+                    .or_default()
+                    .push(domain.clone());
+            }
+            for addr in &resolve_result.ipv6_addresses {
+                total_ip_occurrences += 1;
+                map.entry(IpAddr::V6(*addr))
+                    .or_default()
+                    .push(domain.clone());
+            }
+        }
+    }
+    let unique_ips = map.len() as u64;
+    let collapsed = total_ip_occurrences.saturating_sub(unique_ips);
+    metrics.record_duplicate_ips_collapsed(collapsed);
+    map
+}
+
+/// Formats and prints deduplicated IP results, handling warnings and errors
+/// from the original results slice.
+///
+/// Iterates the dedup map in insertion order for IP output lines, and scans
+/// the original results for warnings, "no IPs found" cases, and errors.
+/// Posts exclusion metrics inline for each IP in the dedup map. Returns the
+/// aggregated exit code.
+fn format_and_print_deduped(
+    deduped: &IndexMap<IpAddr, Vec<String>>,
     results: &[(String, Result<ResolveResult, ResolveError>)],
     exclusions: &exclusion::ExclusionConfig,
     metrics: &Arc<Metrics>,
 ) -> i32 {
     let mut error_codes: HashSet<i32> = HashSet::new();
+
+    // Handle warnings, empty-IP results, and errors from the original results.
     for (domain, result) in results {
         match result {
             Ok(resolve_result) => {
@@ -138,10 +176,6 @@ fn format_and_print_results(
                 {
                     tracing::warn!("no IP addresses found for '{domain}'");
                     error_codes.insert(3);
-                } else {
-                    post_exclusion_metrics(resolve_result, domain, exclusions, metrics);
-                    let output = formatter::format_output(resolve_result, domain, exclusions);
-                    println!("{output}");
                 }
             }
             Err(err) => {
@@ -156,40 +190,20 @@ fn format_and_print_results(
             }
         }
     }
-    aggregate_exit_codes(&error_codes)
-}
 
-/// Posts exclusion metrics for a single domain's resolved IPs.
-///
-/// Mirrors the exclusion logic in `formatter::render_ip_line`: wildcard
-/// matches take precedence over CIDR matches. For each excluded IP line,
-/// calls `metrics.add_excluded_line()`. For CIDR-matched exclusions (not
-/// wildcard-matched), also calls `metrics.record_cidr_entry_match`.
-fn post_exclusion_metrics(
-    result: &ResolveResult,
-    domain: &str,
-    exclusions: &exclusion::ExclusionConfig,
-    metrics: &Arc<Metrics>,
-) {
-    let wildcard_match = exclusions
-        .wildcards
-        .iter()
-        .any(|(_, base, _)| matches_wildcard(domain, base));
-
-    let all_ips = result
-        .ipv4_addresses
-        .iter()
-        .map(|ip| IpAddr::V4(*ip))
-        .chain(result.ipv6_addresses.iter().map(|ip| IpAddr::V6(*ip)));
-
-    for addr in all_ips {
-        if wildcard_match {
+    // Print deduplicated IP lines and post exclusion metrics.
+    for (&addr, domains) in deduped {
+        if let Some(entry) = exclusions.find_cidr_match(addr) {
             metrics.add_excluded_line();
-        } else if let Some(entry) = exclusions.find_cidr_match(addr) {
-            metrics.add_excluded_line();
-            metrics.record_cidr_entry_match(&entry.original_text);
+            if !entry.original_text.starts_with("*.") {
+                metrics.record_cidr_entry_match(&entry.original_text);
+            }
         }
+        let line = format_ip_line(addr, domains, exclusions);
+        println!("{line}");
     }
+
+    aggregate_exit_codes(&error_codes)
 }
 
 /// Resolves a single domain, printing results to stdout and errors to stderr.
@@ -423,8 +437,10 @@ async fn main() {
             let results = resolve_batch(&domains, args.threads, Arc::clone(&resolver), &metrics).await;
             tracing::debug!("propagating wildcard IPs\u{2026}");
             propagate_wildcard_ips(&results, &wildcard_matched, &mut exclusions.cidr_entries);
+            tracing::debug!("deduplicating resolved IPs across domains\u{2026}");
+            let deduped = dedup_resolved_ips(&results, &metrics);
             tracing::info!("formatting and printing results\u{2026}");
-            format_and_print_results(&results, &exclusions, &metrics)
+            format_and_print_deduped(&deduped, &results, &exclusions, &metrics)
         }
     };
 
@@ -1162,86 +1178,6 @@ mod tests {
         assert_eq!(matched.unwrap().original_text, "original-reason");
     }
 
-    /// Mixed success and error results produce the correct aggregated exit code.
-    #[test]
-    fn test_format_and_print_mixed_results_exit_code() {
-        let ok_result = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
-            ipv6_addresses: Vec::new(),
-            cname_chain: Vec::new(),
-            warnings: Vec::new(),
-        };
-        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
-            ("good.com".to_string(), Ok(ok_result)),
-            (
-                "bad.com".to_string(),
-                Err(ResolveError::network_error("bad.com", "timeout")),
-            ),
-        ];
-        let exclusions = exclusion::ExclusionConfig::empty();
-        let exit_code = format_and_print_results(&results, &exclusions, &Arc::new(Metrics::new()));
-        // Network error → exit code 2.
-        assert_eq!(exit_code, 2);
-    }
-
-    /// All successful results produce exit code 0.
-    #[test]
-    fn test_format_and_print_all_success_exit_code() {
-        let r1 = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
-            ipv6_addresses: Vec::new(),
-            cname_chain: Vec::new(),
-            warnings: Vec::new(),
-        };
-        let r2 = ResolveResult {
-            ipv4_addresses: vec!["5.6.7.8".parse().unwrap()],
-            ipv6_addresses: Vec::new(),
-            cname_chain: Vec::new(),
-            warnings: Vec::new(),
-        };
-        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
-            ("a.com".to_string(), Ok(r1)),
-            ("b.com".to_string(), Ok(r2)),
-        ];
-        let exclusions = exclusion::ExclusionConfig::empty();
-        let exit_code = format_and_print_results(&results, &exclusions, &Arc::new(Metrics::new()));
-        assert_eq!(exit_code, 0);
-    }
-
-    /// Multiple distinct error types produce exit code 5 (EXIT_MULTIPLE_ERRORS).
-    #[test]
-    fn test_format_and_print_multiple_error_types_exit_code() {
-        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
-            (
-                "bad1.com".to_string(),
-                Err(ResolveError::network_error("bad1.com", "timeout")),
-            ),
-            (
-                "bad2.com".to_string(),
-                Err(ResolveError::dns_server_error("bad2.com", "NXDOMAIN")),
-            ),
-        ];
-        let exclusions = exclusion::ExclusionConfig::empty();
-        let exit_code = format_and_print_results(&results, &exclusions, &Arc::new(Metrics::new()));
-        assert_eq!(exit_code, 5);
-    }
-
-    /// Empty IPs in a successful result produce exit code 3.
-    #[test]
-    fn test_format_and_print_empty_ips_exit_code() {
-        let empty_result = ResolveResult {
-            ipv4_addresses: Vec::new(),
-            ipv6_addresses: Vec::new(),
-            cname_chain: Vec::new(),
-            warnings: Vec::new(),
-        };
-        let results: Vec<(String, Result<ResolveResult, ResolveError>)> =
-            vec![("empty.com".to_string(), Ok(empty_result))];
-        let exclusions = exclusion::ExclusionConfig::empty();
-        let exit_code = format_and_print_results(&results, &exclusions, &Arc::new(Metrics::new()));
-        assert_eq!(exit_code, 3);
-    }
-
     /// Two domains resolve to the same IP; one matches a wildcard. After
     /// propagation, the non-matched domain's formatted output shows the
     /// shared IP as excluded with the wildcard pattern as reason.
@@ -1285,5 +1221,296 @@ mod tests {
             output, "# 1.2.3.4 - excluded: *.blocked.com (other.com)",
             "non-matched domain 'other.com' should show shared IP as excluded",
         );
+    }
+
+    // Generates random batch results with controlled IP overlap and verifies
+    // that the dedup map's key set equals the set of all IPs from Ok results,
+    // and that each key's domain list contains exactly the domains whose
+    // ResolveResult included that IP.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+        #[test]
+        fn prop_dedup_map_correctness(
+            entries in proptest::collection::vec(
+                (arb_domain(), arb_resolve_result()),
+                0..=10,
+            ),
+            error_domains in proptest::collection::vec(arb_domain(), 0..=3),
+        ) {
+            let mut results: Vec<(String, Result<ResolveResult, ResolveError>)> = entries
+                .iter()
+                .map(|(d, rr)| (d.clone(), Ok(rr.clone())))
+                .collect();
+            for d in &error_domains {
+                results.push((d.clone(), Err(ResolveError::network_error(d, "timeout"))));
+            }
+
+            let metrics = Arc::new(Metrics::new());
+            let map = dedup_resolved_ips(&results, &metrics);
+
+            // Collect the expected set of unique IPs from Ok results.
+            let mut expected_ips: HashSet<IpAddr> = HashSet::new();
+            for (_, result) in &results {
+                if let Ok(rr) = result {
+                    for addr in &rr.ipv4_addresses {
+                        expected_ips.insert(IpAddr::V4(*addr));
+                    }
+                    for addr in &rr.ipv6_addresses {
+                        expected_ips.insert(IpAddr::V6(*addr));
+                    }
+                }
+            }
+
+            // (a) Key set matches expected unique IPs.
+            let map_keys: HashSet<IpAddr> = map.keys().copied().collect();
+            prop_assert_eq!(
+                map_keys, expected_ips,
+                "dedup map key set does not match expected unique IPs",
+            );
+
+            // (b) Per-key domain lists contain exactly the right domains.
+            for (&ip, domains) in &map {
+                let expected_domains: Vec<String> = results
+                    .iter()
+                    .filter_map(|(d, r)| {
+                        if let Ok(rr) = r {
+                            let has_ip = rr.ipv4_addresses.iter().any(|a| IpAddr::V4(*a) == ip)
+                                || rr.ipv6_addresses.iter().any(|a| IpAddr::V6(*a) == ip);
+                            if has_ip { Some(d.clone()) } else { None }
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                prop_assert_eq!(
+                    domains, &expected_domains,
+                    "domain list mismatch for IP {}",
+                    ip,
+                );
+            }
+        }
+    }
+
+    // Generates random batch results, independently counts total IP
+    // occurrences and unique IPs, and verifies the duplicate_ips_collapsed
+    // metric equals the difference.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+        #[test]
+        fn prop_duplicate_ips_collapsed_counter(
+            entries in proptest::collection::vec(
+                (arb_domain(), arb_resolve_result()),
+                0..=10,
+            ),
+            error_domains in proptest::collection::vec(arb_domain(), 0..=3),
+        ) {
+            let mut results: Vec<(String, Result<ResolveResult, ResolveError>)> = entries
+                .iter()
+                .map(|(d, rr)| (d.clone(), Ok(rr.clone())))
+                .collect();
+            for d in &error_domains {
+                results.push((d.clone(), Err(ResolveError::network_error(d, "timeout"))));
+            }
+
+            let metrics = Arc::new(Metrics::new());
+            let _map = dedup_resolved_ips(&results, &metrics);
+
+            // Independently compute expected counter.
+            let mut total: u64 = 0;
+            let mut unique: HashSet<IpAddr> = HashSet::new();
+            for (_, result) in &results {
+                if let Ok(rr) = result {
+                    for addr in &rr.ipv4_addresses {
+                        total += 1;
+                        unique.insert(IpAddr::V4(*addr));
+                    }
+                    for addr in &rr.ipv6_addresses {
+                        total += 1;
+                        unique.insert(IpAddr::V6(*addr));
+                    }
+                }
+            }
+            let expected = total - unique.len() as u64;
+
+            prop_assert_eq!(
+                metrics.duplicate_ips_collapsed(), expected,
+                "duplicate_ips_collapsed metric mismatch",
+            );
+        }
+    }
+
+    /// Empty results produce an empty dedup map and a zero collapsed counter.
+    #[test]
+    fn test_dedup_empty_results() {
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = Vec::new();
+        let metrics = Arc::new(Metrics::new());
+        let map = dedup_resolved_ips(&results, &metrics);
+        assert!(map.is_empty());
+        assert_eq!(metrics.duplicate_ips_collapsed(), 0);
+    }
+
+    /// All-error results produce an empty dedup map and a zero collapsed counter.
+    #[test]
+    fn test_dedup_all_errors() {
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
+            ("a.com".to_string(), Err(ResolveError::network_error("a.com", "timeout"))),
+            ("b.com".to_string(), Err(ResolveError::dns_server_error("b.com", "NXDOMAIN"))),
+        ];
+        let metrics = Arc::new(Metrics::new());
+        let map = dedup_resolved_ips(&results, &metrics);
+        assert!(map.is_empty());
+        assert_eq!(metrics.duplicate_ips_collapsed(), 0);
+    }
+
+    /// No duplicate IPs: each domain resolves to a distinct IP, counter is 0.
+    #[test]
+    fn test_dedup_no_duplicates() {
+        let r1 = ResolveResult {
+            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let r2 = ResolveResult {
+            ipv4_addresses: vec!["5.6.7.8".parse().unwrap()],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
+            ("a.com".to_string(), Ok(r1)),
+            ("b.com".to_string(), Ok(r2)),
+        ];
+        let metrics = Arc::new(Metrics::new());
+        let map = dedup_resolved_ips(&results, &metrics);
+        assert_eq!(map.len(), 2);
+        assert_eq!(metrics.duplicate_ips_collapsed(), 0);
+        let ip1: IpAddr = "1.2.3.4".parse().unwrap();
+        let ip2: IpAddr = "5.6.7.8".parse().unwrap();
+        assert_eq!(map[&ip1], vec!["a.com"]);
+        assert_eq!(map[&ip2], vec!["b.com"]);
+    }
+
+    /// Multiple domains share the same IP: collapsed counter reflects the overlap.
+    #[test]
+    fn test_dedup_all_duplicates() {
+        let shared_ip: std::net::Ipv4Addr = "10.0.0.1".parse().unwrap();
+        let r1 = ResolveResult {
+            ipv4_addresses: vec![shared_ip],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let r2 = ResolveResult {
+            ipv4_addresses: vec![shared_ip],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let r3 = ResolveResult {
+            ipv4_addresses: vec![shared_ip],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
+            ("a.com".to_string(), Ok(r1)),
+            ("b.com".to_string(), Ok(r2)),
+            ("c.com".to_string(), Ok(r3)),
+        ];
+        let metrics = Arc::new(Metrics::new());
+        let map = dedup_resolved_ips(&results, &metrics);
+        assert_eq!(map.len(), 1);
+        // 3 total occurrences - 1 unique = 2 collapsed
+        assert_eq!(metrics.duplicate_ips_collapsed(), 2);
+        let ip: IpAddr = IpAddr::V4(shared_ip);
+        assert_eq!(map[&ip], vec!["a.com", "b.com", "c.com"]);
+    }
+
+    /// Mixed success and network error: the error produces exit code 2.
+    #[test]
+    fn test_deduped_print_mixed_results_exit_code() {
+        let ok_result = ResolveResult {
+            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
+            ("good.com".to_string(), Ok(ok_result)),
+            (
+                "bad.com".to_string(),
+                Err(ResolveError::network_error("bad.com", "timeout")),
+            ),
+        ];
+        let metrics = Arc::new(Metrics::new());
+        let deduped = dedup_resolved_ips(&results, &metrics);
+        let exclusions = exclusion::ExclusionConfig::empty();
+        let exit_code = format_and_print_deduped(&deduped, &results, &exclusions, &metrics);
+        assert_eq!(exit_code, 2);
+    }
+
+    /// All results succeed: exit code is 0.
+    #[test]
+    fn test_deduped_print_all_success_exit_code() {
+        let r1 = ResolveResult {
+            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let r2 = ResolveResult {
+            ipv4_addresses: vec!["5.6.7.8".parse().unwrap()],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
+            ("a.com".to_string(), Ok(r1)),
+            ("b.com".to_string(), Ok(r2)),
+        ];
+        let metrics = Arc::new(Metrics::new());
+        let deduped = dedup_resolved_ips(&results, &metrics);
+        let exclusions = exclusion::ExclusionConfig::empty();
+        let exit_code = format_and_print_deduped(&deduped, &results, &exclusions, &metrics);
+        assert_eq!(exit_code, 0);
+    }
+
+    /// Two different error types: aggregated exit code is 5 (multiple errors).
+    #[test]
+    fn test_deduped_print_multiple_error_types_exit_code() {
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
+            (
+                "bad1.com".to_string(),
+                Err(ResolveError::network_error("bad1.com", "timeout")),
+            ),
+            (
+                "bad2.com".to_string(),
+                Err(ResolveError::dns_server_error("bad2.com", "NXDOMAIN")),
+            ),
+        ];
+        let metrics = Arc::new(Metrics::new());
+        let deduped = dedup_resolved_ips(&results, &metrics);
+        let exclusions = exclusion::ExclusionConfig::empty();
+        let exit_code = format_and_print_deduped(&deduped, &results, &exclusions, &metrics);
+        assert_eq!(exit_code, 5);
+    }
+
+    /// Successful result with no IPs: exit code is 3 (no addresses found).
+    #[test]
+    fn test_deduped_print_empty_ips_exit_code() {
+        let empty_result = ResolveResult {
+            ipv4_addresses: Vec::new(),
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> =
+            vec![("empty.com".to_string(), Ok(empty_result))];
+        let metrics = Arc::new(Metrics::new());
+        let deduped = dedup_resolved_ips(&results, &metrics);
+        let exclusions = exclusion::ExclusionConfig::empty();
+        let exit_code = format_and_print_deduped(&deduped, &results, &exclusions, &metrics);
+        assert_eq!(exit_code, 3);
     }
 }
