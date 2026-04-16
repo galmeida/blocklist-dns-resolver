@@ -97,10 +97,14 @@ mod tests {
     /// breaking callers that rely on exit-code semantics.
     #[test]
     fn test_invalid_domain_exit_code_and_prefix() {
-        let err = ResolveError::InvalidDomain("invalid domain name 'bad!' — illegal characters".into());
+        let err =
+            ResolveError::InvalidDomain("invalid domain name 'bad!' — illegal characters".into());
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 1);
-        assert!(msg.starts_with("Error: "), "message should start with 'Error: ', got: {msg}");
+        assert!(
+            msg.starts_with("Error: "),
+            "message should start with 'Error: ', got: {msg}"
+        );
     }
 
     /// Confirms that a network error maps to exit code 2 and
@@ -109,10 +113,14 @@ mod tests {
     /// transient failures like timeouts or connection refusals.
     #[test]
     fn test_network_error_exit_code_and_prefix() {
-        let err = ResolveError::NetworkError("network error resolving 'example.com' — timeout".into());
+        let err =
+            ResolveError::NetworkError("network error resolving 'example.com' — timeout".into());
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 2);
-        assert!(msg.starts_with("Error: "), "message should start with 'Error: ', got: {msg}");
+        assert!(
+            msg.starts_with("Error: "),
+            "message should start with 'Error: ', got: {msg}"
+        );
     }
 
     /// Confirms that a DNS server error maps to exit code 3 and
@@ -121,10 +129,14 @@ mod tests {
     /// misleading automated callers.
     #[test]
     fn test_dns_server_error_exit_code_and_prefix() {
-        let err = ResolveError::DnsServerError("DNS server error for 'example.com' — SERVFAIL".into());
+        let err =
+            ResolveError::DnsServerError("DNS server error for 'example.com' — SERVFAIL".into());
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 3);
-        assert!(msg.starts_with("Error: "), "message should start with 'Error: ', got: {msg}");
+        assert!(
+            msg.starts_with("Error: "),
+            "message should start with 'Error: ', got: {msg}"
+        );
     }
 
     /// Confirms that a CNAME chain error maps to exit code 4 and
@@ -133,10 +145,15 @@ mod tests {
     /// misclassification of chain errors.
     #[test]
     fn test_cname_chain_error_exit_code_and_prefix() {
-        let err = ResolveError::CnameChainError("CNAME chain error for 'loop.example.com' — cycle detected".into());
+        let err = ResolveError::CnameChainError(
+            "CNAME chain error for 'loop.example.com' — cycle detected".into(),
+        );
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 4);
-        assert!(msg.starts_with("Error: "), "message should start with 'Error: ', got: {msg}");
+        assert!(
+            msg.starts_with("Error: "),
+            "message should start with 'Error: ', got: {msg}"
+        );
     }
 
     /// Verifies the `invalid_domain` convenience constructor produces the
@@ -148,7 +165,10 @@ mod tests {
         let err = ResolveError::invalid_domain("bad!", "illegal characters");
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 1);
-        assert_eq!(msg, "Error: invalid domain name 'bad!' — illegal characters");
+        assert_eq!(
+            msg,
+            "Error: invalid domain name 'bad!' — illegal characters"
+        );
     }
 
     /// Verifies the `network_error` convenience constructor produces the
@@ -159,7 +179,10 @@ mod tests {
         let err = ResolveError::network_error("example.com", "connection refused");
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 2);
-        assert_eq!(msg, "Error: network error resolving 'example.com' — connection refused");
+        assert_eq!(
+            msg,
+            "Error: network error resolving 'example.com' — connection refused"
+        );
     }
 
     /// Verifies the `dns_server_error` convenience constructor produces the
@@ -181,7 +204,10 @@ mod tests {
         let err = ResolveError::cname_chain_error("loop.example.com", "depth exceeded");
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 4);
-        assert_eq!(msg, "Error: CNAME chain error for 'loop.example.com' — depth exceeded");
+        assert_eq!(
+            msg,
+            "Error: CNAME chain error for 'loop.example.com' — depth exceeded"
+        );
     }
 
     /// Confirms that an internal error maps to exit code 6 and
@@ -192,7 +218,10 @@ mod tests {
         let err = ResolveError::InternalError("internal error: task panicked".into());
         let (msg, code) = handle_error(&err);
         assert_eq!(code, 6);
-        assert!(msg.starts_with("Error: "), "message should start with 'Error: ', got: {msg}");
+        assert!(
+            msg.starts_with("Error: "),
+            "message should start with 'Error: ', got: {msg}"
+        );
     }
 
     /// Verifies the `internal_error` convenience constructor produces the
@@ -201,7 +230,10 @@ mod tests {
     #[test]
     fn test_internal_error_constructor() {
         let err = ResolveError::internal_error("task panicked");
-        assert_eq!(err, ResolveError::InternalError("internal error: task panicked".into()));
+        assert_eq!(
+            err,
+            ResolveError::InternalError("internal error: task panicked".into())
+        );
         assert_eq!(format!("{err}"), "internal error: task panicked");
         let (_, code) = handle_error(&err);
         assert_eq!(code, 6);

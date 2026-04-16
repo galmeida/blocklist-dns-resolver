@@ -67,8 +67,8 @@ mod types {
 #[cfg(test)]
 mod tests {
     use super::types::*;
-    use std::net::{Ipv4Addr, Ipv6Addr};
     use proptest::prelude::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
 
     /// Verifies that an A record round-trips correctly through
     /// to_text/from_text with a concrete example. Catches basic serialization bugs.
@@ -85,7 +85,9 @@ mod tests {
     /// to_text/from_text with a concrete example. Catches IPv6 serialization bugs.
     #[test]
     fn test_aaaa_record_round_trip() {
-        let record = DnsRecord::Aaaa(Ipv6Addr::new(0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25c8, 0x1946));
+        let record = DnsRecord::Aaaa(Ipv6Addr::new(
+            0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25c8, 0x1946,
+        ));
         let text = record.to_text();
         let parsed = DnsRecord::from_text("AAAA", &text).unwrap();
         assert_eq!(parsed, record);

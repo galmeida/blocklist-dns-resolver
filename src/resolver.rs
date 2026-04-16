@@ -5,10 +5,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig};
+use hickory_resolver::name_server::TokioConnectionProvider;
 use hickory_resolver::proto::rr::record_data::RData;
 use hickory_resolver::proto::rr::RecordType;
 use hickory_resolver::proto::ProtoErrorKind;
-use hickory_resolver::name_server::TokioConnectionProvider;
 use hickory_resolver::{ResolveErrorKind, Resolver};
 
 use crate::error::ResolveError;
@@ -293,17 +293,10 @@ pub(crate) fn parse_dns_server_address(addr: &str) -> Result<SocketAddr, Resolve
 ///
 /// Constructs a `Resolver` with UDP and TCP name-server entries pointing
 /// at the given socket address, using default `ResolverOpts`.
-pub fn build_resolver_with_server(
-    sock: SocketAddr,
-) -> Resolver<TokioConnectionProvider> {
-    let name_servers = NameServerConfigGroup::from_ips_clear(
-        &[sock.ip()],
-        sock.port(),
-        true,
-    );
+pub fn build_resolver_with_server(sock: SocketAddr) -> Resolver<TokioConnectionProvider> {
+    let name_servers = NameServerConfigGroup::from_ips_clear(&[sock.ip()], sock.port(), true);
     let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
-    Resolver::builder_with_config(config, TokioConnectionProvider::default())
-        .build()
+    Resolver::builder_with_config(config, TokioConnectionProvider::default()).build()
 }
 
 /// Resolves the given domain name to its IPv4 and IPv6 addresses, following CNAME chains.
@@ -329,19 +322,20 @@ pub(crate) async fn resolve_domain(
 
     loop {
         // Query for CNAME first to detect chains
-        let cname_target: Option<String> = match resolver.lookup(&current_domain, RecordType::CNAME).await {
-            Ok(lookup) => {
-                let mut target = None;
-                for rdata in lookup.iter() {
-                    if let RData::CNAME(cname) = rdata {
-                        target = Some(cname.0.to_string().trim_end_matches('.').to_string());
-                        break;
+        let cname_target: Option<String> =
+            match resolver.lookup(&current_domain, RecordType::CNAME).await {
+                Ok(lookup) => {
+                    let mut target = None;
+                    for rdata in lookup.iter() {
+                        if let RData::CNAME(cname) = rdata {
+                            target = Some(cname.0.to_string().trim_end_matches('.').to_string());
+                            break;
+                        }
                     }
+                    target
                 }
-                target
-            }
-            Err(_) => None,
-        };
+                Err(_) => None,
+            };
 
         // Collect per-hop results
         let mut hop_ipv4: Vec<Ipv4Addr> = Vec::new();
@@ -448,25 +442,17 @@ pub(crate) async fn resolve_domain(
 fn map_resolve_error(domain: &str, err: &hickory_resolver::ResolveError) -> ResolveError {
     match err.kind() {
         ResolveErrorKind::Proto(proto_err) => match proto_err.kind() {
-            ProtoErrorKind::Io(_) => {
-                ResolveError::network_error(domain, &format!("{err}"))
-            }
-            ProtoErrorKind::Timeout => {
-                ResolveError::network_error(domain, "query timed out")
-            }
+            ProtoErrorKind::Io(_) => ResolveError::network_error(domain, &format!("{err}")),
+            ProtoErrorKind::Timeout => ResolveError::network_error(domain, "query timed out"),
             ProtoErrorKind::NoConnections => {
                 ResolveError::network_error(domain, "no DNS servers available")
             }
             ProtoErrorKind::NoRecordsFound { response_code, .. } => {
                 ResolveError::dns_server_error(domain, &format!("{response_code}"))
             }
-            _ => {
-                ResolveError::dns_server_error(domain, &format!("{err}"))
-            }
+            _ => ResolveError::dns_server_error(domain, &format!("{err}")),
         },
-        _ => {
-            ResolveError::network_error(domain, &format!("{err}"))
-        }
+        _ => ResolveError::network_error(domain, &format!("{err}")),
     }
 }
 
@@ -761,7 +747,7 @@ mod tests {
         let result = validate_domain("");
         assert!(result.is_err(), "Expected InvalidDomain for empty string");
         match result.unwrap_err() {
-            ResolveError::InvalidDomain(_) => {},
+            ResolveError::InvalidDomain(_) => {}
             other => panic!("Expected InvalidDomain, got {other:?}"),
         }
     }
@@ -837,15 +823,19 @@ mod tests {
     /// excessive DNS queries or denial-of-service conditions.
     #[test]
     fn test_cname_depth_limit() {
-        let chain: Vec<String> = (0..10)
-            .map(|i| format!("level{i}.example.com"))
-            .collect();
+        let chain: Vec<String> = (0..10).map(|i| format!("level{i}.example.com")).collect();
         let new_domain = "level10.example.com";
         let result = check_cname_chain(&chain, new_domain);
-        assert!(result.is_err(), "Expected CnameChainError for 11th CNAME level");
+        assert!(
+            result.is_err(),
+            "Expected CnameChainError for 11th CNAME level"
+        );
         match result.unwrap_err() {
             ResolveError::CnameChainError(msg) => {
-                assert!(msg.contains("depth exceeded"), "Error should mention depth exceeded, got: {msg}");
+                assert!(
+                    msg.contains("depth exceeded"),
+                    "Error should mention depth exceeded, got: {msg}"
+                );
             }
             other => panic!("Expected CnameChainError, got {other:?}"),
         }
@@ -859,7 +849,10 @@ mod tests {
         let chain = vec!["alias.example.com".to_string()];
         let new_domain = "target.example.com";
         let result = check_cname_chain(&chain, new_domain);
-        assert!(result.is_ok(), "Expected Ok for single CNAME follow, got: {result:?}");
+        assert!(
+            result.is_ok(),
+            "Expected Ok for single CNAME follow, got: {result:?}"
+        );
     }
 
     /// Confirms that a multi-level CNAME chain (5 entries) allows
@@ -867,12 +860,13 @@ mod tests {
     /// resolver can follow multiple CNAME hops within the depth limit.
     #[test]
     fn test_multi_level_cname_chain_follow() {
-        let chain: Vec<String> = (0..5)
-            .map(|i| format!("hop{i}.example.com"))
-            .collect();
+        let chain: Vec<String> = (0..5).map(|i| format!("hop{i}.example.com")).collect();
         let new_domain = "hop5.example.com";
         let result = check_cname_chain(&chain, new_domain);
-        assert!(result.is_ok(), "Expected Ok for 5-level CNAME chain, got: {result:?}");
+        assert!(
+            result.is_ok(),
+            "Expected Ok for 5-level CNAME chain, got: {result:?}"
+        );
     }
 
     /// Confirms that building a chain incrementally up to 11
@@ -890,10 +884,16 @@ mod tests {
         }
         // The 11th addition should fail
         let result = check_cname_chain(&chain, "step10.example.com");
-        assert!(result.is_err(), "Expected CnameChainError at 11th CNAME level");
+        assert!(
+            result.is_err(),
+            "Expected CnameChainError at 11th CNAME level"
+        );
         match result.unwrap_err() {
             ResolveError::CnameChainError(msg) => {
-                assert!(msg.contains("depth exceeded"), "Error should mention depth exceeded, got: {msg}");
+                assert!(
+                    msg.contains("depth exceeded"),
+                    "Error should mention depth exceeded, got: {msg}"
+                );
             }
             other => panic!("Expected CnameChainError, got {other:?}"),
         }
@@ -911,8 +911,14 @@ mod tests {
             cname_chain: vec![],
             warnings: vec![],
         };
-        assert!(result.ipv4_addresses.is_empty(), "Expected empty ipv4_addresses");
-        assert!(result.ipv6_addresses.is_empty(), "Expected empty ipv6_addresses");
+        assert!(
+            result.ipv4_addresses.is_empty(),
+            "Expected empty ipv4_addresses"
+        );
+        assert!(
+            result.ipv6_addresses.is_empty(),
+            "Expected empty ipv6_addresses"
+        );
     }
 
     // ---- Preservation Property Tests ----
@@ -1025,9 +1031,9 @@ mod tests {
         let warnings = evaluate_hop_warnings(
             &a_result,
             &aaaa_result,
-            false,          // not a CNAME target
+            false, // not a CNAME target
             "example.com",
-            &[],            // no CNAME chain
+            &[], // no CNAME chain
             "example.com",
         );
 
@@ -1069,8 +1075,7 @@ mod tests {
     /// On UNFIXED code: FAILS because the buggy logic emits a warning for the AAAA failure.
     #[test]
     fn test_bug_condition_cname_target_a_succeeds_aaaa_fails_no_warning() {
-        let a_result: Result<Vec<Ipv4Addr>, ResolveError> =
-            Ok(vec!["1.2.3.4".parse().unwrap()]);
+        let a_result: Result<Vec<Ipv4Addr>, ResolveError> = Ok(vec!["1.2.3.4".parse().unwrap()]);
         let aaaa_result: Result<Vec<Ipv6Addr>, ResolveError> =
             Err(ResolveError::dns_server_error("target.com", "NXDOMAIN"));
 
@@ -1079,7 +1084,7 @@ mod tests {
         let warnings = evaluate_hop_warnings(
             &a_result,
             &aaaa_result,
-            true,             // is a CNAME target
+            true, // is a CNAME target
             "orig.com",
             &cname_chain,
             "target.com",
@@ -1103,10 +1108,7 @@ mod tests {
         let aaaa_result: Result<Vec<Ipv6Addr>, ResolveError> =
             Err(ResolveError::dns_server_error("dead.com", "NXDOMAIN"));
 
-        let cname_chain = vec![
-            "alias.com".to_string(),
-            "dead.com".to_string(),
-        ];
+        let cname_chain = vec!["alias.com".to_string(), "dead.com".to_string()];
 
         let warnings = evaluate_hop_warnings(
             &a_result,

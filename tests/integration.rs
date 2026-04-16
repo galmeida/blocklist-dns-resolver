@@ -228,7 +228,8 @@ fn test_stdin_exit_code_5() {
 
     let code = output.status.code().expect("process terminated by signal");
     assert_eq!(
-        code, 5,
+        code,
+        5,
         "Expected exit code 5 (multiple error types), got {}.\nstderr: {}",
         code,
         String::from_utf8_lossy(&output.stderr)
@@ -303,7 +304,8 @@ fn test_concurrent_batch_mixed_errors() {
 
     let code = output.status.code().expect("process terminated by signal");
     assert_eq!(
-        code, 5,
+        code,
+        5,
         "Expected exit code 5 (multiple error types), got {}.\nstderr: {}",
         code,
         String::from_utf8_lossy(&output.stderr)
@@ -336,7 +338,8 @@ fn test_concurrent_batch_single_error_type() {
 
     let code = output.status.code().expect("process terminated by signal");
     assert_eq!(
-        code, 1,
+        code,
+        1,
         "Expected exit code 1 (all failures are invalid domain), got {}.\nstderr: {}",
         code,
         String::from_utf8_lossy(&output.stderr)
@@ -424,7 +427,9 @@ fn test_mixed_stdin_passthrough_with_exclusions() {
     // some of our passthrough inputs.
     let mut exclusion_file = NamedTempFile::new().expect("failed to create temp file");
     writeln!(exclusion_file, "10.0.0.0/8 # private range").expect("failed to write exclusion file");
-    exclusion_file.flush().expect("failed to flush exclusion file");
+    exclusion_file
+        .flush()
+        .expect("failed to flush exclusion file");
 
     let exclusion_path = exclusion_file.path().to_str().unwrap().to_string();
 
@@ -445,7 +450,9 @@ fn test_mixed_stdin_passthrough_with_exclusions() {
         .expect("failed to spawn process");
 
     let stdin = child.stdin.as_mut().expect("failed to open stdin");
-    stdin.write_all(input.as_bytes()).expect("failed to write to stdin");
+    stdin
+        .write_all(input.as_bytes())
+        .expect("failed to write to stdin");
     drop(child.stdin.take());
 
     let output = child.wait_with_output().expect("failed to wait on child");

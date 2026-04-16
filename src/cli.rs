@@ -24,7 +24,10 @@ Exit Codes:
   6  Internal error (task panic, resolver initialization failure)";
 
 #[derive(Debug, Parser)]
-#[command(name = "blocklist-dns-resolver", about = "Resolve domain names to IPs for use in firewall blocklists")]
+#[command(
+    name = "blocklist-dns-resolver",
+    about = "Resolve domain names to IPs for use in firewall blocklists"
+)]
 #[command(after_help = EXIT_CODE_HELP)]
 pub struct Cli {
     /// Domain name to resolve (reads from stdin if omitted)
@@ -83,7 +86,10 @@ mod tests {
     #[test]
     fn test_no_args_produces_error() {
         let result = Cli::try_parse_from(["blocklist-dns-resolver"]);
-        assert!(result.is_ok(), "Expected success when no arguments provided (stdin mode)");
+        assert!(
+            result.is_ok(),
+            "Expected success when no arguments provided (stdin mode)"
+        );
     }
 
     /// Verifies that extra positional arguments are rejected. Without
@@ -92,7 +98,10 @@ mod tests {
     #[test]
     fn test_extra_args_rejected() {
         let result = Cli::try_parse_from(["blocklist-dns-resolver", "example.com", "extra.com"]);
-        assert!(result.is_err(), "Expected error when extra arguments provided");
+        assert!(
+            result.is_err(),
+            "Expected error when extra arguments provided"
+        );
     }
 
     /// Confirms the help text documents all six exit codes (0–5) so
@@ -104,18 +113,36 @@ mod tests {
         let help = Cli::command().render_long_help().to_string();
 
         // Verify all exit codes are documented
-        assert!(help.contains("0"), "Help should document exit code 0 (success)");
+        assert!(
+            help.contains("0"),
+            "Help should document exit code 0 (success)"
+        );
         assert!(help.contains("Success"), "Help should describe exit code 0");
         assert!(help.contains("1"), "Help should document exit code 1");
-        assert!(help.contains("Invalid domain"), "Help should describe exit code 1");
+        assert!(
+            help.contains("Invalid domain"),
+            "Help should describe exit code 1"
+        );
         assert!(help.contains("2"), "Help should document exit code 2");
-        assert!(help.contains("Network error"), "Help should describe exit code 2");
+        assert!(
+            help.contains("Network error"),
+            "Help should describe exit code 2"
+        );
         assert!(help.contains("3"), "Help should document exit code 3");
-        assert!(help.contains("DNS server error"), "Help should describe exit code 3");
+        assert!(
+            help.contains("DNS server error"),
+            "Help should describe exit code 3"
+        );
         assert!(help.contains("4"), "Help should document exit code 4");
-        assert!(help.contains("CNAME chain error"), "Help should describe exit code 4");
+        assert!(
+            help.contains("CNAME chain error"),
+            "Help should describe exit code 4"
+        );
         assert!(help.contains("6"), "Help should document exit code 6");
-        assert!(help.contains("Internal error"), "Help should describe exit code 6");
+        assert!(
+            help.contains("Internal error"),
+            "Help should describe exit code 6"
+        );
     }
 
     /// Confirms that parsing with no positional argument yields
@@ -123,7 +150,10 @@ mod tests {
     #[test]
     fn test_cli_domain_optional() {
         let cli = Cli::try_parse_from(["blocklist-dns-resolver"]).unwrap();
-        assert!(cli.domain.is_none(), "Expected domain to be None when no arg provided");
+        assert!(
+            cli.domain.is_none(),
+            "Expected domain to be None when no arg provided"
+        );
     }
 
     /// Confirms that parsing with a positional argument yields
@@ -139,7 +169,10 @@ mod tests {
     #[test]
     fn test_cli_help_exit_code_5() {
         let help = Cli::command().render_long_help().to_string();
-        assert!(help.contains("Multiple error types"), "Help should document exit code 5 (Multiple error types)");
+        assert!(
+            help.contains("Multiple error types"),
+            "Help should document exit code 5 (Multiple error types)"
+        );
     }
 
     /// Confirms that when no `--threads` flag is provided, the
@@ -184,8 +217,13 @@ mod tests {
     /// in single-domain mode.
     #[test]
     fn test_threads_flag_with_domain() {
-        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "example.com", "-t", "5"]).unwrap();
-        assert_eq!(cli.domain, Some("example.com".to_string()), "Domain should be parsed");
+        let cli =
+            Cli::try_parse_from(["blocklist-dns-resolver", "example.com", "-t", "5"]).unwrap();
+        assert_eq!(
+            cli.domain,
+            Some("example.com".to_string()),
+            "Domain should be parsed"
+        );
         assert_eq!(cli.threads, 5, "Threads should be parsed alongside domain");
     }
 
@@ -196,16 +234,23 @@ mod tests {
     fn test_help_contains_threads_flag() {
         let help = Cli::command().render_long_help().to_string();
         assert!(help.contains("-t"), "Help should contain short flag -t");
-        assert!(help.contains("--threads"), "Help should contain long flag --threads");
+        assert!(
+            help.contains("--threads"),
+            "Help should contain long flag --threads"
+        );
         assert!(help.contains("10"), "Help should contain default value 10");
-        assert!(help.contains("concurrent"), "Help should describe the threads flag purpose");
+        assert!(
+            help.contains("concurrent"),
+            "Help should describe the threads flag purpose"
+        );
     }
 
     /// Confirms `--exclude /path/to/file` parses into
     /// Some(PathBuf) with the correct path value.
     #[test]
     fn test_exclude_long_flag() {
-        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "--exclude", "/path/to/file"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["blocklist-dns-resolver", "--exclude", "/path/to/file"]).unwrap();
         assert_eq!(
             cli.exclude,
             Some(std::path::PathBuf::from("/path/to/file")),
@@ -276,7 +321,8 @@ mod tests {
     /// allowing both would create ambiguous behavior.
     #[test]
     fn test_quiet_conflicts_with_log_level() {
-        let result = Cli::try_parse_from(["blocklist-dns-resolver", "--quiet", "--log-level", "debug"]);
+        let result =
+            Cli::try_parse_from(["blocklist-dns-resolver", "--quiet", "--log-level", "debug"]);
         assert!(result.is_err(), "--quiet and --log-level must conflict");
     }
 
@@ -311,7 +357,10 @@ mod tests {
     #[test]
     fn test_server_omitted() {
         let cli = Cli::try_parse_from(["blocklist-dns-resolver"]).unwrap();
-        assert!(cli.server.is_none(), "server should be None when --server is omitted");
+        assert!(
+            cli.server.is_none(),
+            "server should be None when --server is omitted"
+        );
     }
 
     /// Confirms the help text documents the `--server` flag
@@ -322,13 +371,28 @@ mod tests {
     fn test_help_contains_server_flag() {
         let help = Cli::command().render_long_help().to_string();
         assert!(help.contains("-s"), "Help should contain short flag -s");
-        assert!(help.contains("--server"), "Help should contain long flag --server");
+        assert!(
+            help.contains("--server"),
+            "Help should contain long flag --server"
+        );
         assert!(help.contains("ADDR"), "Help should contain value name ADDR");
         assert!(help.contains("9.9.9.9"), "Help should contain IPv4 example");
-        assert!(help.contains("9.9.9.9:53"), "Help should contain IPv4-with-port example");
-        assert!(help.contains("2620:fe::fe"), "Help should contain IPv6 example");
-        assert!(help.contains("[2620:fe::fe]:53"), "Help should contain bracketed IPv6 example");
-        assert!(help.contains("system resolver"), "Help should mention system resolver bypass");
+        assert!(
+            help.contains("9.9.9.9:53"),
+            "Help should contain IPv4-with-port example"
+        );
+        assert!(
+            help.contains("2620:fe::fe"),
+            "Help should contain IPv6 example"
+        );
+        assert!(
+            help.contains("[2620:fe::fe]:53"),
+            "Help should contain bracketed IPv6 example"
+        );
+        assert!(
+            help.contains("system resolver"),
+            "Help should mention system resolver bypass"
+        );
     }
 
     // For any non-empty string passed via `--server`, `Cli.server` equals

@@ -58,7 +58,9 @@ impl ExclusionConfig {
     /// Returns the first CIDR entry that contains the given IP address,
     /// traversing entries in file order (first-entry-wins).
     pub fn find_cidr_match(&self, ip: IpAddr) -> Option<&CidrEntry> {
-        self.cidr_entries.iter().find(|entry| entry.network.contains(&ip))
+        self.cidr_entries
+            .iter()
+            .find(|entry| entry.network.contains(&ip))
     }
 
     /// Use this to check whether a CIDR input overlaps with any exclusion entry.
@@ -69,8 +71,7 @@ impl ExclusionConfig {
     /// if A's network address is in B, or B's network address is in A.
     pub fn find_cidr_overlap(&self, net: IpNet) -> Option<&CidrEntry> {
         self.cidr_entries.iter().find(|entry| {
-            entry.network.contains(&net.network())
-                || net.contains(&entry.network.network())
+            entry.network.contains(&net.network()) || net.contains(&entry.network.network())
         })
     }
 
@@ -111,9 +112,20 @@ pub fn matches_wildcard(domain: &str, wildcard_base: &str) -> bool {
 #[derive(Debug, PartialEq)]
 pub(crate) enum ExclusionEntry {
     /// A CIDR entry (explicit like 10.0.0.0/8, or bare IP normalized to /32 or /128).
-    Cidr { network: IpNet, original_text: String, comment: String },
-    Domain { domain: String, comment: String },
-    Wildcard { pattern: String, base: String, comment: String },
+    Cidr {
+        network: IpNet,
+        original_text: String,
+        comment: String,
+    },
+    Domain {
+        domain: String,
+        comment: String,
+    },
+    Wildcard {
+        pattern: String,
+        base: String,
+        comment: String,
+    },
 }
 
 /// Classifies exclusion list content into typed entries.
@@ -156,9 +168,16 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
 
         // Try bare IP parse first; normalize to host-prefix CIDR.
         if let Ok(addr) = text.parse::<IpAddr>() {
-            let prefix_len = match addr { IpAddr::V4(_) => 32, IpAddr::V6(_) => 128 };
+            let prefix_len = match addr {
+                IpAddr::V4(_) => 32,
+                IpAddr::V6(_) => 128,
+            };
             let network = IpNet::new(addr, prefix_len).unwrap();
-            entries.push(ExclusionEntry::Cidr { network, original_text: text.to_string(), comment });
+            entries.push(ExclusionEntry::Cidr {
+                network,
+                original_text: text.to_string(),
+                comment,
+            });
             continue;
         }
 
@@ -184,7 +203,11 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
         // Try CIDR parse (contains a slash).
         if text.contains('/') {
             let net: IpNet = text.parse().map_err(|e| {
-                format!("invalid CIDR entry on line {} of exclusion list: '{}' — {e}", i + 1, text)
+                format!(
+                    "invalid CIDR entry on line {} of exclusion list: '{}' — {e}",
+                    i + 1,
+                    text
+                )
             })?;
             // Reject host bits set.
             if net.addr() != net.network() {
@@ -194,7 +217,11 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
                     i + 1, text, suggested,
                 ));
             }
-            entries.push(ExclusionEntry::Cidr { network: net, original_text: text.to_string(), comment });
+            entries.push(ExclusionEntry::Cidr {
+                network: net,
+                original_text: text.to_string(),
+                comment,
+            });
             continue;
         }
 
@@ -207,7 +234,10 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
                 e,
             )
         })?;
-        entries.push(ExclusionEntry::Domain { domain: text.to_string(), comment });
+        entries.push(ExclusionEntry::Domain {
+            domain: text.to_string(),
+            comment,
+        });
     }
 
     Ok(entries)
@@ -251,20 +281,35 @@ pub async fn parse_exclusion_file_async(
     let mut config = ExclusionConfig::empty();
     for entry in entries {
         match entry {
-            ExclusionEntry::Cidr { network, original_text, comment } => {
-                config.cidr_entries.push(CidrEntry { network, original_text, comment });
+            ExclusionEntry::Cidr {
+                network,
+                original_text,
+                comment,
+            } => {
+                config.cidr_entries.push(CidrEntry {
+                    network,
+                    original_text,
+                    comment,
+                });
             }
-            ExclusionEntry::Wildcard { pattern, base, comment } => {
+            ExclusionEntry::Wildcard {
+                pattern,
+                base,
+                comment,
+            } => {
                 config.wildcards.push((pattern, base, comment));
             }
             ExclusionEntry::Domain { domain, comment } => {
-                let result =
-                    crate::resolver::resolve_domain_with_retry(&domain, resolver, &crate::resolver::RetryPolicy::default())
-                        .await
-                        .map_err(|e| {
-                            metrics.add_exclusion_error(&e);
-                            format!("failed to resolve exclusion domain '{domain}' — {e}")
-                        })?;
+                let result = crate::resolver::resolve_domain_with_retry(
+                    &domain,
+                    resolver,
+                    &crate::resolver::RetryPolicy::default(),
+                )
+                .await
+                .map_err(|e| {
+                    metrics.add_exclusion_error(&e);
+                    format!("failed to resolve exclusion domain '{domain}' — {e}")
+                })?;
                 for ip in &result.ipv4_addresses {
                     let addr = IpAddr::V4(*ip);
                     let prefix_len = 32;
@@ -307,8 +352,8 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     use ipnet::IpNet;
-    use proptest::prelude::*;
     use proptest::collection::hash_set;
+    use proptest::prelude::*;
 
     fn test_resolver() -> Resolver<TokioConnectionProvider> {
         crate::resolver::build_resolver().expect("failed to build test resolver")
@@ -520,8 +565,7 @@ mod tests {
 
     /// Generates a valid domain name with 2–4 labels.
     fn arb_domain() -> impl Strategy<Value = String> {
-        proptest::collection::vec(arb_label(), 2..=4)
-            .prop_map(|labels| labels.join("."))
+        proptest::collection::vec(arb_label(), 2..=4).prop_map(|labels| labels.join("."))
     }
 
     proptest! {
@@ -723,7 +767,13 @@ mod tests {
     fn test_classify_domain_entry() {
         let entries = classify_exclusion_entries("example.com\n").unwrap();
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0], ExclusionEntry::Domain { domain: "example.com".into(), comment: String::new() });
+        assert_eq!(
+            entries[0],
+            ExclusionEntry::Domain {
+                domain: "example.com".into(),
+                comment: String::new()
+            }
+        );
     }
 
     #[test]
@@ -753,7 +803,13 @@ mod tests {
                 comment: String::new(),
             },
         );
-        assert_eq!(entries[1], ExclusionEntry::Domain { domain: "example.com".into(), comment: String::new() });
+        assert_eq!(
+            entries[1],
+            ExclusionEntry::Domain {
+                domain: "example.com".into(),
+                comment: String::new()
+            }
+        );
         assert_eq!(
             entries[2],
             ExclusionEntry::Wildcard {
@@ -833,16 +889,28 @@ mod tests {
     fn test_classify_invalid_entry_error_with_line_number() {
         let content = "10.0.0.1\nbad!entry\n";
         let err = classify_exclusion_entries(content).unwrap_err();
-        assert!(err.contains("line 2"), "error should mention line 2, got: {err}");
-        assert!(err.contains("bad!entry"), "error should mention the invalid text, got: {err}");
+        assert!(
+            err.contains("line 2"),
+            "error should mention line 2, got: {err}"
+        );
+        assert!(
+            err.contains("bad!entry"),
+            "error should mention the invalid text, got: {err}"
+        );
     }
 
     #[test]
     fn test_classify_invalid_wildcard_base_error() {
         let content = "*.-invalid.com\n";
         let err = classify_exclusion_entries(content).unwrap_err();
-        assert!(err.contains("line 1"), "error should mention line 1, got: {err}");
-        assert!(err.contains("wildcard"), "error should mention wildcard, got: {err}");
+        assert!(
+            err.contains("line 1"),
+            "error should mention line 1, got: {err}"
+        );
+        assert!(
+            err.contains("wildcard"),
+            "error should mention wildcard, got: {err}"
+        );
     }
 
     /// Helper: writes `content` to a temporary file and returns its path.
@@ -854,58 +922,77 @@ mod tests {
 
     #[tokio::test]
     async fn test_async_parse_ip_only_backward_compat() {
-        let path = write_temp_exclusion_file(
-            "ip_only_async",
-            "192.168.1.1\n10.0.0.1\n::1\n2001:db8::1\n",
-        );
+        let path =
+            write_temp_exclusion_file("ip_only_async", "192.168.1.1\n10.0.0.1\n::1\n2001:db8::1\n");
         let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new())).await.unwrap();
+        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
+            .await
+            .unwrap();
 
         assert_eq!(config.cidr_entries.len(), 4);
         assert!(config.wildcards.is_empty());
 
-        assert_eq!(config.cidr_entries[0], CidrEntry {
-            network: IpNet::new("192.168.1.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-            original_text: "192.168.1.1".into(),
-            comment: String::new(),
-        });
-        assert_eq!(config.cidr_entries[1], CidrEntry {
-            network: IpNet::new("10.0.0.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-            original_text: "10.0.0.1".into(),
-            comment: String::new(),
-        });
-        assert_eq!(config.cidr_entries[2], CidrEntry {
-            network: IpNet::new("::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
-            original_text: "::1".into(),
-            comment: String::new(),
-        });
-        assert_eq!(config.cidr_entries[3], CidrEntry {
-            network: IpNet::new("2001:db8::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
-            original_text: "2001:db8::1".into(),
-            comment: String::new(),
-        });
+        assert_eq!(
+            config.cidr_entries[0],
+            CidrEntry {
+                network: IpNet::new("192.168.1.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
+                original_text: "192.168.1.1".into(),
+                comment: String::new(),
+            }
+        );
+        assert_eq!(
+            config.cidr_entries[1],
+            CidrEntry {
+                network: IpNet::new("10.0.0.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
+                original_text: "10.0.0.1".into(),
+                comment: String::new(),
+            }
+        );
+        assert_eq!(
+            config.cidr_entries[2],
+            CidrEntry {
+                network: IpNet::new("::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
+                original_text: "::1".into(),
+                comment: String::new(),
+            }
+        );
+        assert_eq!(
+            config.cidr_entries[3],
+            CidrEntry {
+                network: IpNet::new("2001:db8::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
+                original_text: "2001:db8::1".into(),
+                comment: String::new(),
+            }
+        );
 
         std::fs::remove_file(&path).ok();
     }
 
     #[tokio::test]
     async fn test_async_parse_wildcard_entries() {
-        let path = write_temp_exclusion_file(
-            "wildcard_async",
-            "*.example.com\n*.test.org\n",
-        );
+        let path = write_temp_exclusion_file("wildcard_async", "*.example.com\n*.test.org\n");
         let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new())).await.unwrap();
+        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
+            .await
+            .unwrap();
 
         assert!(config.cidr_entries.is_empty());
         assert_eq!(config.wildcards.len(), 2);
         assert_eq!(
             config.wildcards[0],
-            ("*.example.com".to_string(), "example.com".to_string(), String::new()),
+            (
+                "*.example.com".to_string(),
+                "example.com".to_string(),
+                String::new()
+            ),
         );
         assert_eq!(
             config.wildcards[1],
-            ("*.test.org".to_string(), "test.org".to_string(), String::new()),
+            (
+                "*.test.org".to_string(),
+                "test.org".to_string(),
+                String::new()
+            ),
         );
 
         std::fs::remove_file(&path).ok();
@@ -918,24 +1005,36 @@ mod tests {
             "10.0.0.1\n# a comment\n*.example.com\n::1\n",
         );
         let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new())).await.unwrap();
+        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
+            .await
+            .unwrap();
 
         assert_eq!(config.cidr_entries.len(), 2);
         assert_eq!(config.wildcards.len(), 1);
 
-        assert_eq!(config.cidr_entries[0], CidrEntry {
-            network: IpNet::new("10.0.0.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-            original_text: "10.0.0.1".into(),
-            comment: String::new(),
-        });
-        assert_eq!(config.cidr_entries[1], CidrEntry {
-            network: IpNet::new("::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
-            original_text: "::1".into(),
-            comment: String::new(),
-        });
+        assert_eq!(
+            config.cidr_entries[0],
+            CidrEntry {
+                network: IpNet::new("10.0.0.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
+                original_text: "10.0.0.1".into(),
+                comment: String::new(),
+            }
+        );
+        assert_eq!(
+            config.cidr_entries[1],
+            CidrEntry {
+                network: IpNet::new("::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
+                original_text: "::1".into(),
+                comment: String::new(),
+            }
+        );
         assert_eq!(
             config.wildcards[0],
-            ("*.example.com".to_string(), "example.com".to_string(), String::new()),
+            (
+                "*.example.com".to_string(),
+                "example.com".to_string(),
+                String::new()
+            ),
         );
 
         std::fs::remove_file(&path).ok();
@@ -943,23 +1042,31 @@ mod tests {
 
     #[tokio::test]
     async fn test_async_parse_invalid_entry_error() {
-        let path = write_temp_exclusion_file(
-            "invalid_async",
-            "10.0.0.1\nbad!entry\n",
-        );
+        let path = write_temp_exclusion_file("invalid_async", "10.0.0.1\nbad!entry\n");
         let resolver = test_resolver();
-        let err = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new())).await.unwrap_err();
-        assert!(err.contains("line 2"), "error should mention line 2, got: {err}");
-        assert!(err.contains("bad!entry"), "error should mention the invalid text, got: {err}");
+        let err = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("line 2"),
+            "error should mention line 2, got: {err}"
+        );
+        assert!(
+            err.contains("bad!entry"),
+            "error should mention the invalid text, got: {err}"
+        );
 
         std::fs::remove_file(&path).ok();
     }
 
     #[tokio::test]
     async fn test_async_parse_file_not_found() {
-        let path = std::path::PathBuf::from("/tmp/blocklist_dns_resolver_test_nonexistent_file_xyz");
+        let path =
+            std::path::PathBuf::from("/tmp/blocklist_dns_resolver_test_nonexistent_file_xyz");
         let resolver = test_resolver();
-        let err = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new())).await.unwrap_err();
+        let err = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
+            .await
+            .unwrap_err();
         assert!(
             err.contains("not found"),
             "error should mention 'not found', got: {err}",
@@ -968,12 +1075,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_async_parse_first_entry_wins_for_duplicate_ips() {
-        let path = write_temp_exclusion_file(
-            "dup_ip_async",
-            "192.168.1.1\n192.168.1.1\n",
-        );
+        let path = write_temp_exclusion_file("dup_ip_async", "192.168.1.1\n192.168.1.1\n");
         let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new())).await.unwrap();
+        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
+            .await
+            .unwrap();
 
         // With Vec, both entries are stored (no dedup).
         assert_eq!(config.cidr_entries.len(), 2);
@@ -996,7 +1102,11 @@ mod tests {
     /// Generates a valid IPv4 CIDR network (host bits zeroed).
     fn arb_ipv4_net() -> impl Strategy<Value = ipnet::Ipv4Net> {
         (any::<u32>(), 0u8..=32).prop_map(|(bits, prefix)| {
-            let mask = if prefix == 0 { 0u32 } else { !0u32 << (32 - prefix) };
+            let mask = if prefix == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - prefix)
+            };
             let network_bits = bits & mask;
             let addr = Ipv4Addr::from(network_bits);
             ipnet::Ipv4Net::new(addr, prefix).unwrap()
@@ -1006,7 +1116,11 @@ mod tests {
     /// Generates a valid IPv6 CIDR network (host bits zeroed).
     fn arb_ipv6_net() -> impl Strategy<Value = ipnet::Ipv6Net> {
         (any::<u128>(), 0u8..=128).prop_map(|(bits, prefix)| {
-            let mask = if prefix == 0 { 0u128 } else { !0u128 << (128 - prefix) };
+            let mask = if prefix == 0 {
+                0u128
+            } else {
+                !0u128 << (128 - prefix)
+            };
             let network_bits = bits & mask;
             let addr = Ipv6Addr::from(network_bits);
             ipnet::Ipv6Net::new(addr, prefix).unwrap()
@@ -1030,7 +1144,9 @@ mod tests {
                 |(bits, prefix)| {
                     let mask = !0u32 << (32 - prefix);
                     let host_bits = bits & !mask;
-                    if host_bits == 0 { return None; }
+                    if host_bits == 0 {
+                        return None;
+                    }
                     let addr = Ipv4Addr::from(bits);
                     let network_addr = Ipv4Addr::from(bits & mask);
                     let suggested = ipnet::Ipv4Net::new(network_addr, prefix).unwrap();
@@ -1042,7 +1158,9 @@ mod tests {
                 |(bits, prefix)| {
                     let mask = !0u128 << (128 - prefix);
                     let host_bits = bits & !mask;
-                    if host_bits == 0 { return None; }
+                    if host_bits == 0 {
+                        return None;
+                    }
                     let addr = Ipv6Addr::from(bits);
                     let network_addr = Ipv6Addr::from(bits & mask);
                     let suggested = ipnet::Ipv6Net::new(network_addr, prefix).unwrap();
@@ -1339,7 +1457,10 @@ mod tests {
         let result = classify_exclusion_entries("192.168.1.0/33\n");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("line 1"), "error should mention line 1, got: {err}");
+        assert!(
+            err.contains("line 1"),
+            "error should mention line 1, got: {err}"
+        );
     }
 
     #[test]
@@ -1347,7 +1468,10 @@ mod tests {
         let result = classify_exclusion_entries("::1/129\n");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("line 1"), "error should mention line 1, got: {err}");
+        assert!(
+            err.contains("line 1"),
+            "error should mention line 1, got: {err}"
+        );
     }
 
     #[test]
@@ -1382,7 +1506,11 @@ mod tests {
         let entries = classify_exclusion_entries("10.0.0.0/8 # private range\n").unwrap();
         assert_eq!(entries.len(), 1);
         match &entries[0] {
-            ExclusionEntry::Cidr { network, original_text, comment } => {
+            ExclusionEntry::Cidr {
+                network,
+                original_text,
+                comment,
+            } => {
                 assert_eq!(network.prefix_len(), 8);
                 assert_eq!(original_text, "10.0.0.0/8");
                 assert_eq!(comment, "private range");
@@ -1594,13 +1722,19 @@ mod tests {
     #[test]
     fn test_triple_colon_rejected() {
         let result = classify_exclusion_entries(&format!("{}\n", ":::1"));
-        assert!(result.is_err(), "expected Err for ':::1', got Ok({result:?})");
+        assert!(
+            result.is_err(),
+            "expected Err for ':::1', got Ok({result:?})"
+        );
     }
 
     #[test]
     fn test_gggg_colon_rejected() {
         let result = classify_exclusion_entries(&format!("{}\n", "gggg::1"));
-        assert!(result.is_err(), "expected Err for 'gggg::1', got Ok({result:?})");
+        assert!(
+            result.is_err(),
+            "expected Err for 'gggg::1', got Ok({result:?})"
+        );
     }
 
     /// Returns true iff one network fully contains the other (the oracle
@@ -1620,11 +1754,17 @@ mod tests {
                 |(inner, extra)| {
                     let inner_prefix = inner.prefix_len();
                     let outer_prefix = inner_prefix.checked_sub(extra)?;
-                    let mask = if outer_prefix == 0 { 0u32 } else { !0u32 << (32 - outer_prefix) };
+                    let mask = if outer_prefix == 0 {
+                        0u32
+                    } else {
+                        !0u32 << (32 - outer_prefix)
+                    };
                     let outer_addr = Ipv4Addr::from(u32::from(inner.network()) & mask);
                     let outer = ipnet::Ipv4Net::new(outer_addr, outer_prefix).ok()?;
                     // Ensure strict superset (different prefix).
-                    if outer.prefix_len() == inner.prefix_len() { return None; }
+                    if outer.prefix_len() == inner.prefix_len() {
+                        return None;
+                    }
                     Some((IpNet::V4(outer), IpNet::V4(inner)))
                 },
             ),
@@ -1634,10 +1774,16 @@ mod tests {
                 |(inner, extra)| {
                     let inner_prefix = inner.prefix_len();
                     let outer_prefix = inner_prefix.checked_sub(extra)?;
-                    let mask = if outer_prefix == 0 { 0u128 } else { !0u128 << (128 - outer_prefix) };
+                    let mask = if outer_prefix == 0 {
+                        0u128
+                    } else {
+                        !0u128 << (128 - outer_prefix)
+                    };
                     let outer_addr = Ipv6Addr::from(u128::from(inner.network()) & mask);
                     let outer = ipnet::Ipv6Net::new(outer_addr, outer_prefix).ok()?;
-                    if outer.prefix_len() == inner.prefix_len() { return None; }
+                    if outer.prefix_len() == inner.prefix_len() {
+                        return None;
+                    }
                     Some((IpNet::V6(outer), IpNet::V6(inner)))
                 },
             ),
@@ -1726,7 +1872,10 @@ mod tests {
         };
         let input: IpNet = "10.1.0.0/16".parse().unwrap();
         let matched = config.find_cidr_overlap(input);
-        assert!(matched.is_some(), "exclusion 10.0.0.0/8 contains input 10.1.0.0/16");
+        assert!(
+            matched.is_some(),
+            "exclusion 10.0.0.0/8 contains input 10.1.0.0/16"
+        );
         assert_eq!(matched.unwrap().original_text, "10.0.0.0/8");
     }
 
@@ -1745,7 +1894,10 @@ mod tests {
         };
         let input: IpNet = "192.168.0.0/16".parse().unwrap();
         let matched = config.find_cidr_overlap(input);
-        assert!(matched.is_some(), "input 192.168.0.0/16 contains exclusion 192.168.2.0/24");
+        assert!(
+            matched.is_some(),
+            "input 192.168.0.0/16 contains exclusion 192.168.2.0/24"
+        );
         assert_eq!(matched.unwrap().original_text, "192.168.2.0/24");
     }
 

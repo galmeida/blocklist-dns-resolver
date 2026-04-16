@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crate::exclusion::{CidrEntry, ExclusionConfig, matches_wildcard};
+use crate::exclusion::{matches_wildcard, CidrEntry, ExclusionConfig};
 use crate::resolver::ResolveResult;
 
 /// Maximum display width of an IPv6 address string (e.g. `ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`).
@@ -23,7 +23,9 @@ fn render_ip_line(
         if comment.is_empty() {
             output.push_str(&format!("# {addr} - excluded: {pattern} ({domain})\n"));
         } else {
-            output.push_str(&format!("# {addr} - excluded: {pattern} ({domain}) [{comment}]\n"));
+            output.push_str(&format!(
+                "# {addr} - excluded: {pattern} ({domain}) [{comment}]\n"
+            ));
         }
     } else if let Some(cidr_entry) = exclusions.find_cidr_match(addr) {
         let original = &cidr_entry.original_text;
@@ -31,10 +33,15 @@ fn render_ip_line(
             output.push_str(&format!("# {addr} - excluded: {original} ({domain})\n"));
         } else {
             let comment = &cidr_entry.comment;
-            output.push_str(&format!("# {addr} - excluded: {original} ({domain}) [{comment}]\n"));
+            output.push_str(&format!(
+                "# {addr} - excluded: {original} ({domain}) [{comment}]\n"
+            ));
         }
     } else {
-        output.push_str(&format!("{addr:<width$} # {domain}\n", width = MAX_IPV6_LEN));
+        output.push_str(&format!(
+            "{addr:<width$} # {domain}\n",
+            width = MAX_IPV6_LEN
+        ));
     }
 }
 
@@ -149,7 +156,10 @@ mod tests {
             warnings: vec![],
         };
         let output = format_output(&result, "example.com", &ExclusionConfig::empty());
-        assert_eq!(output, "93.184.216.34                           # example.com");
+        assert_eq!(
+            output,
+            "93.184.216.34                           # example.com"
+        );
     }
 
     /// Verifies that a single IPv6 address is formatted correctly
@@ -163,7 +173,10 @@ mod tests {
             warnings: vec![],
         };
         let output = format_output(&result, "example.com", &ExclusionConfig::empty());
-        assert_eq!(output, "2606:2800:220:1:248:1893:25c8:1946      # example.com");
+        assert_eq!(
+            output,
+            "2606:2800:220:1:248:1893:25c8:1946      # example.com"
+        );
     }
 
     /// Verifies that multiple IP addresses (both v4 and v6) each
@@ -171,10 +184,7 @@ mod tests {
     #[test]
     fn test_mixed_ipv4_and_ipv6() {
         let result = ResolveResult {
-            ipv4_addresses: vec![
-                "93.184.216.34".parse().unwrap(),
-                "1.2.3.4".parse().unwrap(),
-            ],
+            ipv4_addresses: vec!["93.184.216.34".parse().unwrap(), "1.2.3.4".parse().unwrap()],
             ipv6_addresses: vec!["::1".parse().unwrap()],
             cname_chain: vec![],
             warnings: vec![],
@@ -182,9 +192,18 @@ mod tests {
         let output = format_output(&result, "example.com", &ExclusionConfig::empty());
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], "93.184.216.34                           # example.com");
-        assert_eq!(lines[1], "1.2.3.4                                 # example.com");
-        assert_eq!(lines[2], "::1                                     # example.com");
+        assert_eq!(
+            lines[0],
+            "93.184.216.34                           # example.com"
+        );
+        assert_eq!(
+            lines[1],
+            "1.2.3.4                                 # example.com"
+        );
+        assert_eq!(
+            lines[2],
+            "::1                                     # example.com"
+        );
     }
 
     /// Verifies that CNAME chain data present in ResolveResult
@@ -195,11 +214,17 @@ mod tests {
         let result = ResolveResult {
             ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
             ipv6_addresses: vec![],
-            cname_chain: vec!["alias.example.com".to_string(), "target.example.com".to_string()],
+            cname_chain: vec![
+                "alias.example.com".to_string(),
+                "target.example.com".to_string(),
+            ],
             warnings: vec![],
         };
         let output = format_output(&result, "example.com", &ExclusionConfig::empty());
-        assert_eq!(output, "1.2.3.4                                 # example.com");
+        assert_eq!(
+            output,
+            "1.2.3.4                                 # example.com"
+        );
         assert!(!output.contains("alias"));
         assert!(!output.contains("target"));
     }
@@ -302,21 +327,18 @@ mod tests {
             comment: String::new(),
         });
         let output = format_output(&result, "example.com", &exclusions);
-        assert_eq!(output, "# 2001:db8::1 - excluded: 2001:db8::1 (example.com)");
+        assert_eq!(
+            output,
+            "# 2001:db8::1 - excluded: 2001:db8::1 (example.com)"
+        );
     }
 
     /// Mixed excluded and non-excluded IPs → mixed output, IPv4 before IPv6.
     #[test]
     fn test_mixed_excluded_and_normal() {
         let result = ResolveResult {
-            ipv4_addresses: vec![
-                "1.2.3.4".parse().unwrap(),
-                "5.6.7.8".parse().unwrap(),
-            ],
-            ipv6_addresses: vec![
-                "::1".parse().unwrap(),
-                "2001:db8::1".parse().unwrap(),
-            ],
+            ipv4_addresses: vec!["1.2.3.4".parse().unwrap(), "5.6.7.8".parse().unwrap()],
+            ipv6_addresses: vec!["::1".parse().unwrap(), "2001:db8::1".parse().unwrap()],
             cname_chain: vec![],
             warnings: vec![],
         };
@@ -336,10 +358,16 @@ mod tests {
         let output = format_output(&result, "test.org", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0], "1.2.3.4                                 # test.org");
+        assert_eq!(
+            lines[0],
+            "1.2.3.4                                 # test.org"
+        );
         assert_eq!(lines[1], "# 5.6.7.8 - excluded: 5.6.7.8 (test.org)");
         assert_eq!(lines[2], "# ::1 - excluded: ::1 (test.org)");
-        assert_eq!(lines[3], "2001:db8::1                             # test.org");
+        assert_eq!(
+            lines[3],
+            "2001:db8::1                             # test.org"
+        );
     }
 
     /// All IPs in exclusion set → all excluded lines.
@@ -396,8 +424,14 @@ mod tests {
         let output = format_output(&result, "example.com", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "1.2.3.4                                 # example.com");
-        assert_eq!(lines[1], "::1                                     # example.com");
+        assert_eq!(
+            lines[0],
+            "1.2.3.4                                 # example.com"
+        );
+        assert_eq!(
+            lines[1],
+            "::1                                     # example.com"
+        );
     }
 
     /// Empty ResolveResult with non-empty exclusion set → empty string.
@@ -476,10 +510,7 @@ mod tests {
     #[test]
     fn test_wildcard_precedence_over_ip_map() {
         let result = ResolveResult {
-            ipv4_addresses: vec![
-                "1.2.3.4".parse().unwrap(),
-                "5.6.7.8".parse().unwrap(),
-            ],
+            ipv4_addresses: vec!["1.2.3.4".parse().unwrap(), "5.6.7.8".parse().unwrap()],
             ipv6_addresses: vec!["::1".parse().unwrap()],
             cname_chain: vec![],
             warnings: vec![],
@@ -499,9 +530,18 @@ mod tests {
         let output = format_output(&result, "sub.example.com", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], "# 1.2.3.4 - excluded: *.example.com (sub.example.com)");
-        assert_eq!(lines[1], "# 5.6.7.8 - excluded: *.example.com (sub.example.com)");
-        assert_eq!(lines[2], "# ::1 - excluded: *.example.com (sub.example.com)");
+        assert_eq!(
+            lines[0],
+            "# 1.2.3.4 - excluded: *.example.com (sub.example.com)"
+        );
+        assert_eq!(
+            lines[1],
+            "# 5.6.7.8 - excluded: *.example.com (sub.example.com)"
+        );
+        assert_eq!(
+            lines[2],
+            "# ::1 - excluded: *.example.com (sub.example.com)"
+        );
     }
 
     /// Wildcard match with no IPs in ip_map — all lines use wildcard pattern
@@ -556,7 +596,10 @@ mod tests {
         let output = format_output(&result, "example.com", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "# 1.2.3.4 - excluded: *.example.com (example.com)");
+        assert_eq!(
+            lines[0],
+            "# 1.2.3.4 - excluded: *.example.com (example.com)"
+        );
         assert_eq!(lines[1], "# ::1 - excluded: *.example.com (example.com)");
     }
 
@@ -578,7 +621,10 @@ mod tests {
         });
 
         let output = format_output(&result, "other.com", &exclusions);
-        assert_eq!(output, "# 93.184.216.34 - excluded: blocked.example.com (other.com)");
+        assert_eq!(
+            output,
+            "# 93.184.216.34 - excluded: blocked.example.com (other.com)"
+        );
     }
 
     /// IP-reason exclusion: IP in ip_map with IP string as reason (backward compat).
@@ -620,22 +666,22 @@ mod tests {
         let output = format_output(&result, "sub.blocked.com", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "# 1.2.3.4 - excluded: *.blocked.com (sub.blocked.com)");
-        assert_eq!(lines[1], "# ::1 - excluded: *.blocked.com (sub.blocked.com)");
+        assert_eq!(
+            lines[0],
+            "# 1.2.3.4 - excluded: *.blocked.com (sub.blocked.com)"
+        );
+        assert_eq!(
+            lines[1],
+            "# ::1 - excluded: *.blocked.com (sub.blocked.com)"
+        );
     }
 
     /// Mixed scenario: some IPs excluded by ip_map, some not, no wildcard match.
     #[test]
     fn test_mixed_ip_map_no_wildcard() {
         let result = ResolveResult {
-            ipv4_addresses: vec![
-                "1.2.3.4".parse().unwrap(),
-                "5.6.7.8".parse().unwrap(),
-            ],
-            ipv6_addresses: vec![
-                "::1".parse().unwrap(),
-                "2001:db8::1".parse().unwrap(),
-            ],
+            ipv4_addresses: vec!["1.2.3.4".parse().unwrap(), "5.6.7.8".parse().unwrap()],
+            ipv6_addresses: vec!["::1".parse().unwrap(), "2001:db8::1".parse().unwrap()],
             cname_chain: vec![],
             warnings: vec![],
         };
@@ -656,10 +702,19 @@ mod tests {
         let output = format_output(&result, "query.org", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 4);
-        assert_eq!(lines[0], "1.2.3.4                                 # query.org");
+        assert_eq!(
+            lines[0],
+            "1.2.3.4                                 # query.org"
+        );
         assert_eq!(lines[1], "# 5.6.7.8 - excluded: bad-domain.com (query.org)");
-        assert_eq!(lines[2], "::1                                     # query.org");
-        assert_eq!(lines[3], "# 2001:db8::1 - excluded: 2001:db8::1 (query.org)");
+        assert_eq!(
+            lines[2],
+            "::1                                     # query.org"
+        );
+        assert_eq!(
+            lines[3],
+            "# 2001:db8::1 - excluded: 2001:db8::1 (query.org)"
+        );
     }
 
     /// Empty config: no exclusions — all normal lines.
@@ -674,8 +729,14 @@ mod tests {
         let output = format_output(&result, "example.com", &ExclusionConfig::empty());
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0], "1.2.3.4                                 # example.com");
-        assert_eq!(lines[1], "::1                                     # example.com");
+        assert_eq!(
+            lines[0],
+            "1.2.3.4                                 # example.com"
+        );
+        assert_eq!(
+            lines[1],
+            "::1                                     # example.com"
+        );
     }
 
     /// Backward compatibility: ip_map has IPs with IP strings as reasons
@@ -683,10 +744,7 @@ mod tests {
     #[test]
     fn test_backward_compat_ip_only_exclusions() {
         let result = ResolveResult {
-            ipv4_addresses: vec![
-                "192.168.1.1".parse().unwrap(),
-                "10.0.0.1".parse().unwrap(),
-            ],
+            ipv4_addresses: vec!["192.168.1.1".parse().unwrap(), "10.0.0.1".parse().unwrap()],
             ipv6_addresses: vec!["::1".parse().unwrap()],
             cname_chain: vec![],
             warnings: vec![],
@@ -708,8 +766,14 @@ mod tests {
         let output = format_output(&result, "example.com", &exclusions);
         let lines: Vec<&str> = output.lines().collect();
         assert_eq!(lines.len(), 3);
-        assert_eq!(lines[0], "# 192.168.1.1 - excluded: 192.168.1.1 (example.com)");
-        assert_eq!(lines[1], "10.0.0.1                                # example.com");
+        assert_eq!(
+            lines[0],
+            "# 192.168.1.1 - excluded: 192.168.1.1 (example.com)"
+        );
+        assert_eq!(
+            lines[1],
+            "10.0.0.1                                # example.com"
+        );
         assert_eq!(lines[2], "# ::1 - excluded: ::1 (example.com)");
     }
 
@@ -731,7 +795,10 @@ mod tests {
         });
 
         let output = format_output(&result, "example.com", &exclusions);
-        assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.1 (example.com) [CDN provider]");
+        assert_eq!(
+            output,
+            "# 10.0.0.1 - excluded: 10.0.0.1 (example.com) [CDN provider]"
+        );
     }
 
     /// Exclusion without comment: output has no bracket section.
@@ -765,12 +832,17 @@ mod tests {
             warnings: vec![],
         };
         let mut exclusions = ExclusionConfig::empty();
-        exclusions
-            .wildcards
-            .push(("*.blocked.com".into(), "blocked.com".into(), "ad network".into()));
+        exclusions.wildcards.push((
+            "*.blocked.com".into(),
+            "blocked.com".into(),
+            "ad network".into(),
+        ));
 
         let output = format_output(&result, "sub.blocked.com", &exclusions);
-        assert_eq!(output, "# 1.2.3.4 - excluded: *.blocked.com (sub.blocked.com) [ad network]");
+        assert_eq!(
+            output,
+            "# 1.2.3.4 - excluded: *.blocked.com (sub.blocked.com) [ad network]"
+        );
     }
 
     /// Generates a valid DNS label (1–10 lowercase alphanumeric chars).
@@ -780,8 +852,7 @@ mod tests {
 
     /// Generates a valid domain name with 2–4 labels.
     fn arb_domain() -> impl Strategy<Value = String> {
-        proptest::collection::vec(arb_label(), 2..=4)
-            .prop_map(|labels| labels.join("."))
+        proptest::collection::vec(arb_label(), 2..=4).prop_map(|labels| labels.join("."))
     }
 
     proptest! {
@@ -932,7 +1003,10 @@ mod tests {
     #[test]
     fn test_passthrough_bare_ipv4() {
         let output = format_passthrough_entry("192.0.2.1", None);
-        assert_eq!(output, "192.0.2.1                               # 192.0.2.1");
+        assert_eq!(
+            output,
+            "192.0.2.1                               # 192.0.2.1"
+        );
     }
 
     /// Bare IPv6 passthrough produces padded output with the IP as both
@@ -940,7 +1014,10 @@ mod tests {
     #[test]
     fn test_passthrough_bare_ipv6() {
         let output = format_passthrough_entry("2001:db8::1", None);
-        assert_eq!(output, "2001:db8::1                             # 2001:db8::1");
+        assert_eq!(
+            output,
+            "2001:db8::1                             # 2001:db8::1"
+        );
     }
 
     /// CIDR passthrough produces padded output with the CIDR text as both
@@ -948,7 +1025,10 @@ mod tests {
     #[test]
     fn test_passthrough_cidr() {
         let output = format_passthrough_entry("10.0.0.0/8", None);
-        assert_eq!(output, "10.0.0.0/8                              # 10.0.0.0/8");
+        assert_eq!(
+            output,
+            "10.0.0.0/8                              # 10.0.0.0/8"
+        );
     }
 
     /// Long IPv6 CIDR that exceeds the 39-char column width is never
@@ -1004,7 +1084,10 @@ mod tests {
         let addr: IpAddr = "93.184.216.34".parse().unwrap();
         let domains = vec!["example.com".to_string()];
         let output = format_ip_line(addr, &domains, &ExclusionConfig::empty());
-        assert_eq!(output, "93.184.216.34                           # example.com");
+        assert_eq!(
+            output,
+            "93.184.216.34                           # example.com"
+        );
     }
 
     /// Multiple non-excluded domains are comma-separated in the comment.
@@ -1017,7 +1100,10 @@ mod tests {
             "gamma.net".to_string(),
         ];
         let output = format_ip_line(addr, &domains, &ExclusionConfig::empty());
-        assert_eq!(output, "1.2.3.4                                 # alpha.com, beta.org, gamma.net");
+        assert_eq!(
+            output,
+            "1.2.3.4                                 # alpha.com, beta.org, gamma.net"
+        );
     }
 
     /// Single excluded domain with a comment includes the bracket section.
@@ -1032,7 +1118,10 @@ mod tests {
             comment: "private range".into(),
         });
         let output = format_ip_line(addr, &domains, &exclusions);
-        assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.0/8 (example.com) [private range]");
+        assert_eq!(
+            output,
+            "# 10.0.0.1 - excluded: 10.0.0.0/8 (example.com) [private range]"
+        );
     }
 
     /// Single excluded domain without a comment omits the bracket section.
@@ -1063,14 +1152,21 @@ mod tests {
             comment: "CDN".into(),
         });
         let output = format_ip_line(addr, &domains, &exclusions);
-        assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.0/8 (alpha.com, beta.org) [CDN]");
+        assert_eq!(
+            output,
+            "# 10.0.0.1 - excluded: 10.0.0.0/8 (alpha.com, beta.org) [CDN]"
+        );
     }
 
     /// Multiple excluded domains without a comment omit the bracket section.
     #[test]
     fn test_format_ip_line_multi_excluded_no_comment() {
         let addr: IpAddr = "2001:db8::1".parse().unwrap();
-        let domains = vec!["a.com".to_string(), "b.com".to_string(), "c.com".to_string()];
+        let domains = vec![
+            "a.com".to_string(),
+            "b.com".to_string(),
+            "c.com".to_string(),
+        ];
         let mut exclusions = ExclusionConfig::empty();
         exclusions.cidr_entries.push(CidrEntry {
             network: IpNet::new(addr, 128).unwrap(),
@@ -1078,6 +1174,9 @@ mod tests {
             comment: String::new(),
         });
         let output = format_ip_line(addr, &domains, &exclusions);
-        assert_eq!(output, "# 2001:db8::1 - excluded: 2001:db8::/32 (a.com, b.com, c.com)");
+        assert_eq!(
+            output,
+            "# 2001:db8::1 - excluded: 2001:db8::/32 (a.com, b.com, c.com)"
+        );
     }
 }

@@ -22,7 +22,7 @@ use tracing_subscriber::{filter::Targets, prelude::*};
 
 use crate::cli::LogLevel;
 use crate::error::ResolveError;
-use crate::exclusion::{CidrEntry, ExclusionReason, matches_wildcard};
+use crate::exclusion::{matches_wildcard, CidrEntry, ExclusionReason};
 use crate::formatter::{format_ip_line, format_passthrough_entry};
 use crate::metrics::Metrics;
 use crate::resolver::ResolveResult;
@@ -214,7 +214,9 @@ async fn resolve_single(
     resolver: &Resolver<TokioConnectionProvider>,
     metrics: &Arc<Metrics>,
 ) -> i32 {
-    match resolver::resolve_domain_with_retry(domain, resolver, &resolver::RetryPolicy::default()).await {
+    match resolver::resolve_domain_with_retry(domain, resolver, &resolver::RetryPolicy::default())
+        .await
+    {
         Ok(result) => {
             metrics.add_resolved_domain();
             for _ in &result.ipv4_addresses {
@@ -266,7 +268,11 @@ async fn resolve_batch(
             tokio::time::sleep(Duration::from_secs(5)).await;
             let resolved = progress_metrics.resolved_domain_count();
             let total = progress_metrics.total_domain_count();
-            let pct = if total == 0 { 0 } else { (resolved * 100) / total };
+            let pct = if total == 0 {
+                0
+            } else {
+                (resolved * 100) / total
+            };
             tracing::info!("progress: {resolved}/{total} domains resolved ({pct}%)");
         }
     });
@@ -285,15 +291,24 @@ async fn resolve_batch(
         join_set.spawn(async move {
             let _permit = permit;
             let result = resolver::resolve_domain_with_retry(
-                &domain_clone, &res, &resolver::RetryPolicy::default(),
-            ).await;
+                &domain_clone,
+                &res,
+                &resolver::RetryPolicy::default(),
+            )
+            .await;
             match &result {
                 Ok(r) => {
                     metrics_clone.add_resolved_domain();
-                    for _ in &r.ipv4_addresses { metrics_clone.add_resolved_ip(); }
-                    for _ in &r.ipv6_addresses { metrics_clone.add_resolved_ip(); }
+                    for _ in &r.ipv4_addresses {
+                        metrics_clone.add_resolved_ip();
+                    }
+                    for _ in &r.ipv6_addresses {
+                        metrics_clone.add_resolved_ip();
+                    }
                 }
-                Err(e) => { metrics_clone.add_error(e); }
+                Err(e) => {
+                    metrics_clone.add_error(e);
+                }
             }
             (domain_clone, result)
         });
@@ -312,7 +327,11 @@ async fn resolve_batch(
 async fn main() {
     let args = cli::parse_args();
 
-    let effective = if args.quiet { LogLevel::None } else { args.log_level };
+    let effective = if args.quiet {
+        LogLevel::None
+    } else {
+        args.log_level
+    };
     if effective != LogLevel::None {
         let level = match effective {
             LogLevel::Error => Level::ERROR,
@@ -359,13 +378,15 @@ async fn main() {
     };
 
     let mut exclusions = match &args.exclude {
-        Some(path) => match exclusion::parse_exclusion_file_async(path, &resolver, &metrics).await {
-            Ok(config) => config,
-            Err(err) => {
-                tracing::error!("{err}");
-                std::process::exit(1);
+        Some(path) => {
+            match exclusion::parse_exclusion_file_async(path, &resolver, &metrics).await {
+                Ok(config) => config,
+                Err(err) => {
+                    tracing::error!("{err}");
+                    std::process::exit(1);
+                }
             }
-        },
+        }
         None => exclusion::ExclusionConfig::empty(),
     };
 
@@ -420,11 +441,21 @@ async fn main() {
             }
 
             tracing::debug!("matching domain names to exclusion list wildcard entries\u{2026}");
-            let wildcard_matched = build_wildcard_matched_map(&domains, &exclusions.wildcards, &metrics);
-            tracing::info!("matched {} domain names to exclusion list wildcard entries", wildcard_matched.len());
+            let wildcard_matched =
+                build_wildcard_matched_map(&domains, &exclusions.wildcards, &metrics);
+            tracing::info!(
+                "matched {} domain names to exclusion list wildcard entries",
+                wildcard_matched.len()
+            );
             metrics.set_total_domains(domains.len() as u64);
-            let ip_count = passthrough.iter().filter(|e| matches!(e, InputEntry::Ip(_))).count();
-            let cidr_count = passthrough.iter().filter(|e| matches!(e, InputEntry::Cidr(_))).count();
+            let ip_count = passthrough
+                .iter()
+                .filter(|e| matches!(e, InputEntry::Ip(_)))
+                .count();
+            let cidr_count = passthrough
+                .iter()
+                .filter(|e| matches!(e, InputEntry::Cidr(_)))
+                .count();
             let passthrough_count = ip_count + cidr_count;
             if passthrough_count > 0 {
                 tracing::info!(
@@ -434,7 +465,8 @@ async fn main() {
             } else {
                 tracing::info!("resolving {} domains\u{2026}", domains.len());
             }
-            let results = resolve_batch(&domains, args.threads, Arc::clone(&resolver), &metrics).await;
+            let results =
+                resolve_batch(&domains, args.threads, Arc::clone(&resolver), &metrics).await;
             tracing::debug!("propagating wildcard IPs\u{2026}");
             propagate_wildcard_ips(&results, &wildcard_matched, &mut exclusions.cidr_entries);
             tracing::debug!("deduplicating resolved IPs across domains\u{2026}");
@@ -504,8 +536,7 @@ mod tests {
 
     /// Generates a valid domain name with 2–4 labels.
     fn arb_domain() -> impl Strategy<Value = String> {
-        proptest::collection::vec(arb_label(), 2..=4)
-            .prop_map(|labels| labels.join("."))
+        proptest::collection::vec(arb_label(), 2..=4).prop_map(|labels| labels.join("."))
     }
 
     /// Generates a wildcard `(pattern, base, comment)` triple from a valid domain.
@@ -653,10 +684,7 @@ mod tests {
                     .into_iter()
                     .map(|b| std::net::Ipv4Addr::new(b[0], b[1], b[2], b[3]))
                     .collect();
-                let ipv6_addresses = v6_bytes
-                    .into_iter()
-                    .map(std::net::Ipv6Addr::from)
-                    .collect();
+                let ipv6_addresses = v6_bytes.into_iter().map(std::net::Ipv6Addr::from).collect();
                 ResolveResult {
                     ipv4_addresses,
                     ipv6_addresses,
@@ -992,7 +1020,10 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(
             result["sub.example.com"],
-            ExclusionReason { entry: "*.example.com".into(), comment: String::new() },
+            ExclusionReason {
+                entry: "*.example.com".into(),
+                comment: String::new()
+            },
         );
     }
 
@@ -1001,14 +1032,25 @@ mod tests {
     fn test_build_wildcard_first_wins() {
         let domains = vec!["a.b.example.com".to_string()];
         let wildcards = vec![
-            ("*.b.example.com".to_string(), "b.example.com".to_string(), String::new()),
-            ("*.example.com".to_string(), "example.com".to_string(), String::new()),
+            (
+                "*.b.example.com".to_string(),
+                "b.example.com".to_string(),
+                String::new(),
+            ),
+            (
+                "*.example.com".to_string(),
+                "example.com".to_string(),
+                String::new(),
+            ),
         ];
         let result = build_wildcard_matched_map(&domains, &wildcards, &Arc::new(Metrics::new()));
         assert_eq!(result.len(), 1);
         assert_eq!(
             result["a.b.example.com"],
-            ExclusionReason { entry: "*.b.example.com".into(), comment: String::new() },
+            ExclusionReason {
+                entry: "*.b.example.com".into(),
+                comment: String::new()
+            },
         );
     }
 
@@ -1101,11 +1143,17 @@ mod tests {
         let mut wildcard_matched = HashMap::new();
         wildcard_matched.insert(
             "a.blocked.com".to_string(),
-            ExclusionReason { entry: "*.blocked.com".into(), comment: String::new() },
+            ExclusionReason {
+                entry: "*.blocked.com".into(),
+                comment: String::new(),
+            },
         );
         wildcard_matched.insert(
             "b.other.com".to_string(),
-            ExclusionReason { entry: "*.other.com".into(), comment: String::new() },
+            ExclusionReason {
+                entry: "*.other.com".into(),
+                comment: String::new(),
+            },
         );
         let mut cidr_entries: Vec<CidrEntry> = Vec::new();
 
@@ -1353,8 +1401,14 @@ mod tests {
     #[test]
     fn test_dedup_all_errors() {
         let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
-            ("a.com".to_string(), Err(ResolveError::network_error("a.com", "timeout"))),
-            ("b.com".to_string(), Err(ResolveError::dns_server_error("b.com", "NXDOMAIN"))),
+            (
+                "a.com".to_string(),
+                Err(ResolveError::network_error("a.com", "timeout")),
+            ),
+            (
+                "b.com".to_string(),
+                Err(ResolveError::dns_server_error("b.com", "NXDOMAIN")),
+            ),
         ];
         let metrics = Arc::new(Metrics::new());
         let map = dedup_resolved_ips(&results, &metrics);
@@ -1377,10 +1431,8 @@ mod tests {
             cname_chain: Vec::new(),
             warnings: Vec::new(),
         };
-        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
-            ("a.com".to_string(), Ok(r1)),
-            ("b.com".to_string(), Ok(r2)),
-        ];
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> =
+            vec![("a.com".to_string(), Ok(r1)), ("b.com".to_string(), Ok(r2))];
         let metrics = Arc::new(Metrics::new());
         let map = dedup_resolved_ips(&results, &metrics);
         assert_eq!(map.len(), 2);
@@ -1465,10 +1517,8 @@ mod tests {
             cname_chain: Vec::new(),
             warnings: Vec::new(),
         };
-        let results: Vec<(String, Result<ResolveResult, ResolveError>)> = vec![
-            ("a.com".to_string(), Ok(r1)),
-            ("b.com".to_string(), Ok(r2)),
-        ];
+        let results: Vec<(String, Result<ResolveResult, ResolveError>)> =
+            vec![("a.com".to_string(), Ok(r1)), ("b.com".to_string(), Ok(r2))];
         let metrics = Arc::new(Metrics::new());
         let deduped = dedup_resolved_ips(&results, &metrics);
         let exclusions = exclusion::ExclusionConfig::empty();

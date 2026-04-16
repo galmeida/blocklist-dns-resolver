@@ -100,7 +100,9 @@ impl Metrics {
         match err {
             ResolveError::NetworkError(_) => self.input_network_errors.fetch_add(1, Relaxed),
             ResolveError::DnsServerError(_) => self.input_dns_server_errors.fetch_add(1, Relaxed),
-            ResolveError::InvalidDomain(_) => self.input_invalid_domain_errors.fetch_add(1, Relaxed),
+            ResolveError::InvalidDomain(_) => {
+                self.input_invalid_domain_errors.fetch_add(1, Relaxed)
+            }
             ResolveError::CnameChainError(_) => self.input_cname_chain_errors.fetch_add(1, Relaxed),
             ResolveError::InternalError(_) => self.input_internal_errors.fetch_add(1, Relaxed),
         };
@@ -130,12 +132,18 @@ impl Metrics {
 
     /// Inserts the entry into the matched domain entries set.
     pub fn record_domain_entry_match(&self, entry: &str) {
-        self.matched_domain_entries.lock().unwrap().insert(entry.to_owned());
+        self.matched_domain_entries
+            .lock()
+            .unwrap()
+            .insert(entry.to_owned());
     }
 
     /// Inserts the entry into the matched CIDR entries set.
     pub fn record_cidr_entry_match(&self, entry: &str) {
-        self.matched_cidr_entries.lock().unwrap().insert(entry.to_owned());
+        self.matched_cidr_entries
+            .lock()
+            .unwrap()
+            .insert(entry.to_owned());
     }
 
     /// Stores the total domain count for progress reporting.
@@ -227,7 +235,9 @@ impl Metrics {
         let mut out = String::new();
 
         // Resolved line
-        out.push_str(&format!("Resolved:  {resolved_domains} domains, {resolved_ips} IPs\n"));
+        out.push_str(&format!(
+            "Resolved:  {resolved_domains} domains, {resolved_ips} IPs\n"
+        ));
 
         // Dedup line (omitted when both counters are zero)
         match (duplicate_entries_removed > 0, duplicate_ips_collapsed > 0) {
@@ -259,23 +269,31 @@ impl Metrics {
         }
 
         // Passthrough line (always emitted for consistency with Resolved line)
-        out.push_str(&format!("Passthrough: {passthrough_ips} IPs, {passthrough_cidrs} CIDRs\n"));
+        out.push_str(&format!(
+            "Passthrough: {passthrough_ips} IPs, {passthrough_cidrs} CIDRs\n"
+        ));
 
         // Failed lines
         if input_fail_total > 0 || excl_fail_total > 0 {
             if input_fail_total > 0 {
                 let breakdown = format_error_breakdown(&input_errors);
-                out.push_str(&format!("Failed:    {input_fail_total} input domains ({breakdown})\n"));
+                out.push_str(&format!(
+                    "Failed:    {input_fail_total} input domains ({breakdown})\n"
+                ));
             }
             if excl_fail_total > 0 {
                 if input_fail_total > 0 {
                     // Second sub-line: 11 spaces indent to align with first sub-line
                     let breakdown = format_error_breakdown(&excl_errors);
-                    out.push_str(&format!("           {excl_fail_total} exclusion entries ({breakdown})\n"));
+                    out.push_str(&format!(
+                        "           {excl_fail_total} exclusion entries ({breakdown})\n"
+                    ));
                 } else {
                     // Only exclusion failures, no input failures: this is the first sub-line
                     let breakdown = format_error_breakdown(&excl_errors);
-                    out.push_str(&format!("Failed:    {excl_fail_total} exclusion entries ({breakdown})\n"));
+                    out.push_str(&format!(
+                        "Failed:    {excl_fail_total} exclusion entries ({breakdown})\n"
+                    ));
                 }
             }
         }
@@ -298,7 +316,6 @@ fn format_error_breakdown(errors: &[(u64, &str)]) -> String {
         .collect();
     parts.join(", ")
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -346,7 +363,13 @@ mod tests {
     /// counts. Types not mentioned in the breakdown are returned as zero.
     fn parse_error_breakdown(breakdown: &str) -> [u64; 5] {
         let mut counts = [0u64; 5];
-        let labels = ["network", "DNS server", "invalid", "CNAME chain", "internal"];
+        let labels = [
+            "network",
+            "DNS server",
+            "invalid",
+            "CNAME chain",
+            "internal",
+        ];
         for (i, label) in labels.iter().enumerate() {
             // Match "N label" where label may be followed by comma, paren, or end
             let pattern = format!("(\\d+) {label}");
@@ -365,7 +388,9 @@ mod tests {
         let idx = text.find(label)?;
         // Walk backwards from the space before the label to find the number
         let before = &text[..idx].trim_end();
-        let num_start = before.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+        let num_start = before
+            .rfind(|c: char| !c.is_ascii_digit())
+            .map_or(0, |i| i + 1);
         before[num_start..].parse().ok()
     }
 
@@ -400,7 +425,9 @@ mod tests {
                 // Find the last number before "duplicate IPs collapsed"
                 let trimmed = before_ips.trim_end();
                 let num_end = trimmed.len();
-                let num_start = trimmed.rfind(|c: char| !c.is_ascii_digit()).map_or(0, |i| i + 1);
+                let num_start = trimmed
+                    .rfind(|c: char| !c.is_ascii_digit())
+                    .map_or(0, |i| i + 1);
                 duplicate_ips_collapsed = trimmed[num_start..num_end].parse().unwrap();
             }
             line_idx += 1;
@@ -527,7 +554,10 @@ mod tests {
             "summary should show 'Excluded:  0 IPs', got:\n{summary}"
         );
         // Ensure no breakdown parenthetical appears on the Excluded line
-        let excluded_line = summary.lines().find(|l| l.starts_with("Excluded:")).unwrap();
+        let excluded_line = summary
+            .lines()
+            .find(|l| l.starts_with("Excluded:"))
+            .unwrap();
         assert!(
             !excluded_line.contains('('),
             "excluded line should have no breakdown when count is zero, got: {excluded_line}"
