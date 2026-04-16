@@ -1,15 +1,18 @@
 //! Stdin reading and line parsing module
 
+use std::collections::HashSet;
 use std::io::Read;
 use std::net::IpAddr;
 
 use ipnet::IpNet;
 
+use crate::metrics::Metrics;
+
 /// A classified input line from stdin.
 ///
 /// Use this to distinguish domain names from bare IP addresses and CIDR ranges
 /// after parsing stdin input with [`parse_lines`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub enum InputEntry {
     /// A domain name to be resolved via DNS.
     Domain(String),
@@ -19,17 +22,24 @@ pub enum InputEntry {
     Cidr(IpNet),
 }
 
-/// Parses the `input` text into a list of classified input entries, one per line.
+/// Parses the `input` text into a set of classified input entries, one per line.
 ///
-/// Use this to extract and classify entries from raw stdin content after reading.
+/// Use this to extract, classify, and deduplicate entries from raw stdin content
+/// after reading. Domain strings are ASCII-lowercased before insertion so that
+/// case-varied duplicates (e.g. `Example.COM` and `example.com`) collapse to a
+/// single entry. The returned `HashSet` has non-deterministic iteration order.
+///
+/// Duplicate entries removed during parsing are recorded on the `metrics`
+/// counter and logged at `debug` level when the count is greater than zero.
 ///
 /// For each line in the `input`:
 /// 1. Strip everything from the first `#` to end of line (inline comment)
 /// 2. Trim leading/trailing whitespace
 /// 3. Skip empty results
-/// 4. Classify: bare IP → CIDR → domain
-pub fn parse_lines(input: &str) -> Vec<InputEntry> {
-    input
+/// 4. Classify: bare IP → CIDR → domain (lowercased)
+pub fn parse_lines(input: &str, metrics: &Metrics) -> HashSet<InputEntry> {
+    let mut lines_parsed: usize = 0;
+    let set: HashSet<InputEntry> = input
         .lines()
         .filter_map(|line| {
             // Strip inline comment: everything from first '#' onward
@@ -40,15 +50,26 @@ pub fn parse_lines(input: &str) -> Vec<InputEntry> {
             let trimmed = before_comment.trim();
             if trimmed.is_empty() {
                 None
-            } else if let Ok(addr) = trimmed.parse::<IpAddr>() {
-                Some(InputEntry::Ip(addr))
-            } else if let Ok(net) = trimmed.parse::<IpNet>() {
-                Some(InputEntry::Cidr(net))
             } else {
-                Some(InputEntry::Domain(trimmed.to_string()))
+                lines_parsed += 1;
+                if let Ok(addr) = trimmed.parse::<IpAddr>() {
+                    Some(InputEntry::Ip(addr))
+                } else if let Ok(net) = trimmed.parse::<IpNet>() {
+                    Some(InputEntry::Cidr(net))
+                } else {
+                    Some(InputEntry::Domain(trimmed.to_ascii_lowercase()))
+                }
             }
         })
-        .collect()
+        .collect();
+
+    let duplicates = lines_parsed - set.len();
+    metrics.add_duplicate_entries_removed(duplicates as u64);
+    if duplicates > 0 {
+        tracing::debug!("removed {duplicates} duplicate entries");
+    }
+
+    set
 }
 
 /// Reads all of stdin into a string for later parsing by [`parse_lines`].
@@ -60,12 +81,16 @@ pub fn read_stdin() -> std::io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
 
     use proptest::prelude::*;
 
-    /// Extracts domain strings from a list of `InputEntry` values.
-    fn domain_strings(entries: &[InputEntry]) -> Vec<&str> {
+    use super::*;
+    use crate::metrics::Metrics;
+
+    /// Extracts domain strings from a set of `InputEntry` values.
+    fn domain_strings(entries: &HashSet<InputEntry>) -> Vec<&str> {
         entries
             .iter()
             .filter_map(|e| match e {
@@ -81,8 +106,13 @@ mod tests {
     #[test]
     fn test_parse_simple_domains() {
         let input = "example.com\ngoogle.com\nlocalhost\n";
-        let result = parse_lines(input);
-        assert_eq!(domain_strings(&result), vec!["example.com", "google.com", "localhost"]);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 3);
+        let domains = domain_strings(&result);
+        assert!(domains.contains(&"example.com"));
+        assert!(domains.contains(&"google.com"));
+        assert!(domains.contains(&"localhost"));
     }
 
     /// Validates: Requirement 3.1
@@ -91,7 +121,8 @@ mod tests {
     #[test]
     fn test_parse_comment_lines_skipped() {
         let input = "# this is a comment\n  # indented comment\n#another\n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert!(result.is_empty());
     }
 
@@ -101,8 +132,12 @@ mod tests {
     #[test]
     fn test_parse_inline_comments_stripped() {
         let input = "example.com # comment\ngoogle.com#no space\n";
-        let result = parse_lines(input);
-        assert_eq!(domain_strings(&result), vec!["example.com", "google.com"]);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 2);
+        let domains = domain_strings(&result);
+        assert!(domains.contains(&"example.com"));
+        assert!(domains.contains(&"google.com"));
     }
 
     /// Validates: Requirement 4.1
@@ -111,7 +146,8 @@ mod tests {
     #[test]
     fn test_parse_empty_lines_skipped() {
         let input = "\n   \n\t\n  \t  \n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert!(result.is_empty());
     }
 
@@ -122,7 +158,8 @@ mod tests {
     #[test]
     fn test_parse_inline_comment_empty_result() {
         let input = "# just a comment\n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert!(result.is_empty());
     }
 
@@ -141,8 +178,13 @@ example.com
   bad-site.org   
    # trailing comment
 ";
-        let result = parse_lines(input);
-        assert_eq!(domain_strings(&result), vec!["example.com", "google.com", "bad-site.org"]);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 3);
+        let domains = domain_strings(&result);
+        assert!(domains.contains(&"example.com"));
+        assert!(domains.contains(&"google.com"));
+        assert!(domains.contains(&"bad-site.org"));
     }
 
     /// Validates: Requirements 1.1, 1.4
@@ -151,9 +193,10 @@ example.com
     #[test]
     fn test_parse_bare_ipv4() {
         let input = "192.168.1.1\n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert_eq!(result.len(), 1);
-        assert!(matches!(&result[0], InputEntry::Ip(addr) if addr.to_string() == "192.168.1.1"));
+        assert!(result.contains(&InputEntry::Ip("192.168.1.1".parse().unwrap())));
     }
 
     /// Validates: Requirements 1.1, 1.4
@@ -162,9 +205,10 @@ example.com
     #[test]
     fn test_parse_bare_ipv6() {
         let input = "::1\n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert_eq!(result.len(), 1);
-        assert!(matches!(&result[0], InputEntry::Ip(addr) if addr.to_string() == "::1"));
+        assert!(result.contains(&InputEntry::Ip("::1".parse().unwrap())));
     }
 
     /// Validates: Requirements 1.2, 1.4
@@ -173,9 +217,10 @@ example.com
     #[test]
     fn test_parse_cidr_v4() {
         let input = "10.0.0.0/8\n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert_eq!(result.len(), 1);
-        assert!(matches!(&result[0], InputEntry::Cidr(net) if net.to_string() == "10.0.0.0/8"));
+        assert!(result.contains(&InputEntry::Cidr("10.0.0.0/8".parse().unwrap())));
     }
 
     /// Validates: Requirements 1.2, 1.4
@@ -184,9 +229,10 @@ example.com
     #[test]
     fn test_parse_cidr_v6() {
         let input = "fd00::/8\n";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert_eq!(result.len(), 1);
-        assert!(matches!(&result[0], InputEntry::Cidr(_)));
+        assert!(result.contains(&InputEntry::Cidr("fd00::/8".parse().unwrap())));
     }
 
     /// Validates: Requirements 1.1, 1.2, 1.3, 1.5
@@ -204,14 +250,127 @@ example.com
 fd00::/64
 bad-site.org
 ";
-        let result = parse_lines(input);
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
         assert_eq!(result.len(), 6);
-        assert!(matches!(&result[0], InputEntry::Domain(s) if s == "example.com"));
-        assert!(matches!(&result[1], InputEntry::Ip(_)));
-        assert!(matches!(&result[2], InputEntry::Cidr(_)));
-        assert!(matches!(&result[3], InputEntry::Ip(_)));
-        assert!(matches!(&result[4], InputEntry::Cidr(_)));
-        assert!(matches!(&result[5], InputEntry::Domain(s) if s == "bad-site.org"));
+        assert!(result.contains(&InputEntry::Domain("example.com".to_owned())));
+        assert!(result.contains(&InputEntry::Domain("bad-site.org".to_owned())));
+        assert!(result.contains(&InputEntry::Ip("192.168.1.1".parse().unwrap())));
+        assert!(result.contains(&InputEntry::Ip("::1".parse().unwrap())));
+        assert!(result.contains(&InputEntry::Cidr("10.0.0.0/8".parse().unwrap())));
+        assert!(result.contains(&InputEntry::Cidr("fd00::/64".parse().unwrap())));
+    }
+
+    // --- Dedup-specific unit tests (Task 6.1) ---
+
+    /// Validates that domain deduplication is case-insensitive: mixed-case
+    /// variants of the same domain collapse to a single lowercased entry.
+    ///
+    /// **Validates: Requirement 2.2**
+    #[test]
+    fn test_dedup_domain_case_insensitive() {
+        let input = "Example.COM\nexample.com";
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 1);
+        assert!(result.contains(&InputEntry::Domain("example.com".to_owned())));
+    }
+
+    /// Validates that two identical domain lines produce a single entry.
+    ///
+    /// **Validates: Requirement 4.3**
+    #[test]
+    fn test_dedup_removes_exact_domain_duplicate() {
+        let input = "example.com\nexample.com";
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 1);
+    }
+
+    /// Validates that two identical IP lines produce a single entry.
+    ///
+    /// **Validates: Requirement 3.1**
+    #[test]
+    fn test_dedup_removes_exact_ip_duplicate() {
+        let input = "192.168.1.1\n192.168.1.1";
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 1);
+        assert!(result.contains(&InputEntry::Ip("192.168.1.1".parse().unwrap())));
+    }
+
+    /// Validates that two identical CIDR lines produce a single entry.
+    ///
+    /// **Validates: Requirement 3.2**
+    #[test]
+    fn test_dedup_removes_exact_cidr_duplicate() {
+        let input = "10.0.0.0/8\n10.0.0.0/8";
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 1);
+        assert!(result.contains(&InputEntry::Cidr("10.0.0.0/8".parse().unwrap())));
+    }
+
+    /// Validates that overlapping CIDR ranges are NOT merged: different prefix
+    /// lengths on the same network address remain as distinct entries.
+    ///
+    /// **Validates: Requirement 3.3**
+    #[test]
+    fn test_dedup_overlapping_cidrs_not_merged() {
+        let input = "10.0.0.0/8\n10.0.0.0/16";
+        let m = Metrics::new();
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 2);
+    }
+
+    /// Validates that empty, whitespace-only, and comment-only input produces
+    /// an empty set.
+    ///
+    /// **Validates: Requirement 4.6**
+    #[test]
+    fn test_dedup_empty_input() {
+        let m = Metrics::new();
+
+        let result = parse_lines("", &m);
+        assert!(result.is_empty());
+
+        let result = parse_lines("   \n\t\n  \t  ", &m);
+        assert!(result.is_empty());
+
+        let result = parse_lines("# comment\n# another comment", &m);
+        assert!(result.is_empty());
+    }
+
+    /// Validates that a single non-blank, non-comment line produces a set with
+    /// exactly one element, for each entry type (domain, IP, CIDR).
+    ///
+    /// **Validates: Requirement 4.7**
+    #[test]
+    fn test_dedup_single_entry() {
+        let m = Metrics::new();
+
+        let result = parse_lines("example.com", &m);
+        assert_eq!(result.len(), 1);
+
+        let result = parse_lines("192.168.1.1", &m);
+        assert_eq!(result.len(), 1);
+
+        let result = parse_lines("10.0.0.0/8", &m);
+        assert_eq!(result.len(), 1);
+    }
+
+    /// Validates that the `duplicate_entries_removed` metric accurately reflects
+    /// the number of duplicate lines dropped during parsing.
+    ///
+    /// **Validates: Requirement 6.2**
+    #[test]
+    fn test_dedup_metrics_count() {
+        let m = Metrics::new();
+        // 5 candidate lines, 2 unique entries → 3 duplicates
+        let input = "example.com\nExample.COM\nexample.com\n192.168.1.1\n192.168.1.1";
+        let result = parse_lines(input, &m);
+        assert_eq!(result.len(), 2);
+        assert_eq!(m.duplicate_entries_removed(), 3);
     }
 
     // --- Property-based test helpers ---
@@ -261,6 +420,98 @@ bad-site.org
             })
     }
 
+    /// Generates a domain-like string with mixed ASCII case that cannot parse
+    /// as an IP or CIDR. Used to verify ASCII lowercasing in `parse_lines`.
+    fn arb_mixed_case_domain_str() -> impl Strategy<Value = String> {
+        proptest::string::string_regex("[a-zA-Z][a-zA-Z0-9-]{0,10}\\.[a-zA-Z]{2,5}")
+            .unwrap()
+            .prop_filter("must not parse as IP or CIDR", |s| {
+                s.parse::<IpAddr>().is_err() && s.parse::<IpNet>().is_err()
+            })
+    }
+
+    /// Computes the `DefaultHasher` hash of the value.
+    fn compute_hash(entry: &InputEntry) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        entry.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Generates a random `InputEntry` across all three variants.
+    fn arb_input_entry() -> impl Strategy<Value = InputEntry> {
+        prop_oneof![
+            arb_domain_str().prop_map(InputEntry::Domain),
+            any::<IpAddr>().prop_map(InputEntry::Ip),
+            arb_cidr_str().prop_map(|(net, _)| InputEntry::Cidr(net)),
+        ]
+    }
+
+    // Feature: dedup-input, Property 1: InputEntry Hash/Eq contract
+    // Validates: Requirements 1.2, 1.3, 1.4, 1.5
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        /// Verifies that cloning an `InputEntry` preserves equality and hash,
+        /// and that entries of different variants are never equal.
+        ///
+        /// **Validates: Requirements 1.2, 1.3, 1.4, 1.5**
+        #[test]
+        fn prop_input_entry_hash_eq_contract(
+            entry in arb_input_entry(),
+            domain in arb_domain_str(),
+            ip in any::<IpAddr>(),
+        ) {
+            // Same-variant same-value: clone must be equal with identical hash.
+            let cloned = entry.clone();
+            prop_assert_eq!(&entry, &cloned);
+            prop_assert_eq!(compute_hash(&entry), compute_hash(&cloned));
+
+            // Different variants: Domain vs Ip must compare as not equal.
+            let d = InputEntry::Domain(domain);
+            let i = InputEntry::Ip(ip);
+            prop_assert_ne!(&d, &i);
+        }
+    }
+
+    // Feature: dedup-input, Property 2: Domain ASCII lowercasing
+    // Validates: Requirements 2.1, 2.3
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        /// Verifies that `parse_lines` ASCII-lowercases domain strings: all
+        /// ASCII uppercase bytes become lowercase and all non-uppercase ASCII
+        /// bytes are preserved unchanged.
+        ///
+        /// **Validates: Requirements 2.1, 2.3**
+        #[test]
+        fn prop_domain_ascii_lowercasing(
+            domain in arb_mixed_case_domain_str(),
+        ) {
+            let m = Metrics::new();
+            let result = parse_lines(&domain, &m);
+            prop_assert_eq!(result.len(), 1, "expected exactly one entry for domain line");
+
+            let entry = result.iter().next().unwrap();
+            match entry {
+                InputEntry::Domain(stored) => {
+                    // Length must be preserved (ASCII case change is byte-for-byte).
+                    prop_assert_eq!(stored.len(), domain.len());
+
+                    for (orig, lowered) in domain.bytes().zip(stored.bytes()) {
+                        if orig.is_ascii_uppercase() {
+                            // ASCII uppercase must become lowercase equivalent.
+                            prop_assert_eq!(lowered, orig.to_ascii_lowercase());
+                        } else {
+                            // All other bytes must be unchanged.
+                            prop_assert_eq!(lowered, orig);
+                        }
+                    }
+                }
+                _ => prop_assert!(false, "domain string classified as IP or Cidr"),
+            }
+        }
+    }
+
     // Feature: ip-cidr-input, Property 1: Input classification correctness
     // Validates: Requirements 1.1, 1.2, 1.3, 1.4, 1.5, 2.4
     proptest! {
@@ -274,19 +525,23 @@ bad-site.org
             domain_core in arb_domain_str(),
             domain in arb_decorated_line(arb_domain_str()),
         ) {
+            let m = Metrics::new();
+
             // --- Bare IP classification ---
-            let ip_results = parse_lines(&ip);
+            let ip_results = parse_lines(&ip, &m);
             prop_assert_eq!(ip_results.len(), 1, "expected exactly one entry for IP line");
-            match &ip_results[0] {
+            let ip_entry = ip_results.iter().next().unwrap();
+            match ip_entry {
                 InputEntry::Ip(_) => {} // correct
                 InputEntry::Cidr(_) => prop_assert!(false, "bare IP classified as Cidr"),
                 InputEntry::Domain(_) => prop_assert!(false, "bare IP classified as Domain"),
             }
 
             // --- CIDR classification ---
-            let cidr_results = parse_lines(&cidr);
+            let cidr_results = parse_lines(&cidr, &m);
             prop_assert_eq!(cidr_results.len(), 1, "expected exactly one entry for CIDR line");
-            match &cidr_results[0] {
+            let cidr_entry = cidr_results.iter().next().unwrap();
+            match cidr_entry {
                 InputEntry::Cidr(_) => {} // correct
                 InputEntry::Domain(_) => prop_assert!(false, "CIDR classified as Domain"),
                 InputEntry::Ip(_) => {
@@ -297,40 +552,219 @@ bad-site.org
             }
 
             // --- Domain classification ---
-            let domain_results = parse_lines(&domain);
+            let domain_results = parse_lines(&domain, &m);
             prop_assert_eq!(domain_results.len(), 1, "expected exactly one entry for domain line");
-            match &domain_results[0] {
+            let domain_entry = domain_results.iter().next().unwrap();
+            match domain_entry {
                 InputEntry::Domain(s) => {
-                    // The parsed domain must equal the trimmed, comment-stripped core.
+                    // The parsed domain must equal the lowercased, trimmed,
+                    // comment-stripped core.
                     let before_hash = match domain.find('#') {
                         Some(pos) => &domain[..pos],
                         None => &domain,
                     };
-                    prop_assert_eq!(s, before_hash.trim());
+                    prop_assert_eq!(s, &before_hash.trim().to_ascii_lowercase());
                 }
                 _ => prop_assert!(false, "domain string classified as IP or Cidr"),
             }
 
             // --- Decorated CIDR with known IpNet: verify parsed value ---
             let decorated_cidr = format!("  {cidr_core}  ");
-            let cidr_val_results = parse_lines(&decorated_cidr);
+            let cidr_val_results = parse_lines(&decorated_cidr, &m);
             prop_assert_eq!(cidr_val_results.len(), 1);
-            match &cidr_val_results[0] {
-                InputEntry::Cidr(net) => prop_assert_eq!(*net, expected_net),
+            let cidr_val_entry = cidr_val_results.iter().next().unwrap();
+            match cidr_val_entry {
+                InputEntry::Cidr(net) => prop_assert_eq!(net, &expected_net),
                 InputEntry::Ip(addr) => {
                     // /32 or /128 — network addr matches as bare IP first
-                    prop_assert_eq!(*addr, expected_net.network());
+                    prop_assert_eq!(addr, &expected_net.network());
                 }
                 InputEntry::Domain(_) => prop_assert!(false, "known CIDR classified as Domain"),
             }
 
             // --- Domain value round-trip ---
-            let domain_val_results = parse_lines(&domain_core);
+            let domain_val_results = parse_lines(&domain_core, &m);
             prop_assert_eq!(domain_val_results.len(), 1);
-            match &domain_val_results[0] {
+            let domain_val_entry = domain_val_results.iter().next().unwrap();
+            match domain_val_entry {
                 InputEntry::Domain(s) => prop_assert_eq!(s, &domain_core),
                 _ => prop_assert!(false, "domain core classified as IP or Cidr"),
             }
+        }
+    }
+
+    /// Represents a generated line type for building mixed multi-line inputs.
+    #[derive(Clone, Debug)]
+    enum LineKind {
+        /// A domain with mixed case; the canonical form is the lowercased string.
+        Domain(String),
+        /// A bare IP address.
+        Ip(IpAddr),
+        /// A CIDR range (prefix < host-bits max, so it won't parse as bare IP).
+        Cidr(IpNet),
+        /// A full comment line (e.g. `# some text`).
+        Comment(String),
+        /// A blank or whitespace-only line.
+        Blank(String),
+    }
+
+    /// Generates a random `LineKind` across all five categories.
+    fn arb_line_kind() -> impl Strategy<Value = LineKind> {
+        prop_oneof![
+            3 => arb_mixed_case_domain_str().prop_map(LineKind::Domain),
+            2 => any::<IpAddr>().prop_map(LineKind::Ip),
+            2 => arb_cidr_str().prop_map(|(net, _)| LineKind::Cidr(net)),
+            1 => proptest::string::string_regex("# ?[a-z ]{0,20}")
+                .unwrap()
+                .prop_map(LineKind::Comment),
+            1 => proptest::string::string_regex("[ \t]{0,4}")
+                .unwrap()
+                .prop_map(LineKind::Blank),
+        ]
+    }
+
+    /// Renders a `LineKind` into the text that would appear on a single input line.
+    fn render_line(kind: &LineKind) -> String {
+        match kind {
+            LineKind::Domain(s) => s.clone(),
+            LineKind::Ip(addr) => addr.to_string(),
+            LineKind::Cidr(net) => net.to_string(),
+            LineKind::Comment(c) => c.clone(),
+            LineKind::Blank(b) => b.clone(),
+        }
+    }
+
+    // Feature: dedup-input, Property 3: Deduplication correctness
+    // Validates: Requirements 3.1, 3.2, 10.1, 10.2, 10.3
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        /// Verifies that `parse_lines` deduplicates correctly: the returned
+        /// set size equals an independently computed unique count (domains
+        /// lowercased, IPs by value, CIDRs by value). When duplicates exist,
+        /// the set size is strictly less than the number of candidate lines.
+        ///
+        /// **Validates: Requirements 3.1, 3.2, 10.1, 10.2, 10.3**
+        #[test]
+        fn prop_dedup_correctness(
+            base_lines in proptest::collection::vec(arb_line_kind(), 1..30),
+            dup_indices in proptest::collection::vec(0usize..30, 1..10),
+        ) {
+            // Build the line list: base lines plus intentional duplicates
+            // selected by index (mod base length).
+            let mut all_lines = base_lines.clone();
+            for &idx in &dup_indices {
+                let src = idx % base_lines.len();
+                all_lines.push(base_lines[src].clone());
+            }
+
+            // Render into a multi-line string.
+            let input: String = all_lines
+                .iter()
+                .map(render_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            // --- Independently compute expected unique set ---
+            let mut domain_set = HashSet::new();
+            let mut ip_set: HashSet<IpAddr> = HashSet::new();
+            let mut cidr_set: HashSet<IpNet> = HashSet::new();
+            let mut candidate_lines: usize = 0;
+
+            for kind in &all_lines {
+                match kind {
+                    LineKind::Domain(s) => {
+                        candidate_lines += 1;
+                        domain_set.insert(s.to_ascii_lowercase());
+                    }
+                    LineKind::Ip(addr) => {
+                        candidate_lines += 1;
+                        ip_set.insert(*addr);
+                    }
+                    LineKind::Cidr(net) => {
+                        candidate_lines += 1;
+                        cidr_set.insert(*net);
+                    }
+                    LineKind::Comment(_) | LineKind::Blank(_) => {}
+                }
+            }
+
+            let total_unique = domain_set.len() + ip_set.len() + cidr_set.len();
+
+            // --- Run parse_lines ---
+            let m = Metrics::new();
+            let result = parse_lines(&input, &m);
+
+            // Set size must equal independently computed unique count.
+            prop_assert_eq!(
+                result.len(),
+                total_unique,
+                "set size {actual} != expected unique {expected}",
+                actual = result.len(),
+                expected = total_unique,
+            );
+
+            // When duplicates exist, set size must be strictly less than
+            // candidate lines parsed.
+            if candidate_lines > total_unique {
+                prop_assert!(
+                    result.len() < candidate_lines,
+                    "expected set size {set} < candidate lines {cand} when duplicates present",
+                    set = result.len(),
+                    cand = candidate_lines,
+                );
+            }
+        }
+    }
+
+    // Feature: dedup-input, Property 4: Duplicate count metrics accuracy
+    // Validates: Requirements 4.3, 6.2
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(100))]
+
+        /// Verifies that `metrics.duplicate_entries_removed()` equals the
+        /// number of non-blank, non-comment candidate lines minus the size
+        /// of the returned `HashSet`.
+        ///
+        /// **Validates: Requirements 4.3, 6.2**
+        #[test]
+        fn prop_duplicate_count_metrics(
+            base_lines in proptest::collection::vec(arb_line_kind(), 1..30),
+            dup_indices in proptest::collection::vec(0usize..30, 1..10),
+        ) {
+            // Build the line list: base lines plus intentional duplicates
+            // selected by index (mod base length).
+            let mut all_lines = base_lines.clone();
+            for &idx in &dup_indices {
+                let src = idx % base_lines.len();
+                all_lines.push(base_lines[src].clone());
+            }
+
+            // Render into a multi-line string.
+            let input: String = all_lines
+                .iter()
+                .map(render_line)
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            // Independently count candidate lines (non-blank, non-comment).
+            let candidate_lines: usize = all_lines
+                .iter()
+                .filter(|kind| !matches!(kind, LineKind::Comment(_) | LineKind::Blank(_)))
+                .count();
+
+            // Fresh Metrics instance so the counter starts at 0.
+            let m = Metrics::new();
+            let result = parse_lines(&input, &m);
+
+            let expected_duplicates = candidate_lines - result.len();
+            prop_assert_eq!(
+                m.duplicate_entries_removed(),
+                expected_duplicates as u64,
+                "metrics duplicate count {actual} != expected {expected}",
+                actual = m.duplicate_entries_removed(),
+                expected = expected_duplicates,
+            );
         }
     }
 }

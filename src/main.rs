@@ -359,7 +359,7 @@ async fn main() {
         Some(domain) => resolve_single(&domain, &exclusions, &resolver, &metrics).await,
         None => {
             let input = stdin_reader::read_stdin().expect("failed to read stdin");
-            let entries = stdin_reader::parse_lines(&input);
+            let entries = stdin_reader::parse_lines(&input, &metrics);
             let (domains_entries, passthrough): (Vec<_>, Vec<_>) = entries
                 .into_iter()
                 .partition(|e| matches!(e, InputEntry::Domain(_)));

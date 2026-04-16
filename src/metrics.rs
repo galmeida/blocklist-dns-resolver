@@ -33,6 +33,7 @@ pub struct Metrics {
     excl_invalid_domain_errors: AtomicU64,
     excl_cname_chain_errors: AtomicU64,
     excl_internal_errors: AtomicU64,
+    duplicate_entries_removed: AtomicU64,
     matched_domain_entries: Mutex<HashSet<String>>,
     matched_cidr_entries: Mutex<HashSet<String>>,
     start: Mutex<Instant>,
@@ -59,6 +60,7 @@ impl Metrics {
             excl_invalid_domain_errors: AtomicU64::new(0),
             excl_cname_chain_errors: AtomicU64::new(0),
             excl_internal_errors: AtomicU64::new(0),
+            duplicate_entries_removed: AtomicU64::new(0),
             matched_domain_entries: Mutex::new(HashSet::new()),
             matched_cidr_entries: Mutex::new(HashSet::new()),
             start: Mutex::new(Instant::now()),
@@ -114,6 +116,11 @@ impl Metrics {
         };
     }
 
+    /// Records the number of duplicate input entries removed during parsing.
+    pub fn add_duplicate_entries_removed(&self, count: u64) {
+        self.duplicate_entries_removed.fetch_add(count, Relaxed);
+    }
+
     /// Inserts the entry into the matched domain entries set.
     pub fn record_domain_entry_match(&self, entry: &str) {
         self.matched_domain_entries.lock().unwrap().insert(entry.to_owned());
@@ -153,6 +160,12 @@ impl Metrics {
         self.start.lock().unwrap().elapsed()
     }
 
+    /// Returns the duplicate entries removed count (test-only accessor).
+    #[cfg(test)]
+    pub fn duplicate_entries_removed(&self) -> u64 {
+        self.duplicate_entries_removed.load(Relaxed)
+    }
+
     /// Returns a snapshot of the matched domain entries set.
     #[cfg(test)]
     pub fn matched_domain_entries_snapshot(&self) -> HashSet<String> {
@@ -163,6 +176,7 @@ impl Metrics {
     /// formatted execution summary string.
     ///
     /// The output matches the agreed format from the design document. The
+    /// `Dedup:` line is omitted when no duplicate entries were removed. The
     /// `Failed:` line and its sub-lines are omitted when the corresponding
     /// counts are zero. Error types with zero count are omitted from each
     /// breakdown.
@@ -195,10 +209,17 @@ impl Metrics {
         let input_fail_total: u64 = input_errors.iter().map(|(c, _)| c).sum();
         let excl_fail_total: u64 = excl_errors.iter().map(|(c, _)| c).sum();
 
+        let duplicate_entries_removed = self.duplicate_entries_removed.load(Relaxed);
+
         let mut out = String::new();
 
         // Resolved line
         out.push_str(&format!("Resolved:  {resolved_domains} domains, {resolved_ips} IPs\n"));
+
+        // Dedup line (omitted when zero)
+        if duplicate_entries_removed > 0 {
+            out.push_str(&format!("Dedup:     {duplicate_entries_removed} entries removed\n"));
+        }
 
         // Excluded line
         if excluded_lines == 0 {
@@ -264,6 +285,7 @@ mod tests {
     struct ParsedSummary {
         resolved_domains: u64,
         resolved_ips: u64,
+        duplicate_entries_removed: u64,
         excluded_lines: u64,
         matched_domains: u64,
         matched_cidrs: u64,
@@ -330,8 +352,19 @@ mod tests {
         let after_domains = resolved_line.find("domains,").unwrap() + "domains, ".len();
         let resolved_ips = parse_first_u64(&resolved_line[after_domains..]);
 
+        // Dedup line (optional): "Dedup:     N entries removed"
+        let mut line_idx = 1;
+        let duplicate_entries_removed = if line_idx < lines.len() && lines[line_idx].starts_with("Dedup:") {
+            let val = parse_first_u64(lines[line_idx]);
+            line_idx += 1;
+            val
+        } else {
+            0
+        };
+
         // Excluded line: "Excluded:  0 IPs" or "Excluded:  N IPs (M domains, K CIDR)"
-        let excluded_line = lines[1];
+        let excluded_line = lines[line_idx];
+        line_idx += 1;
         let excluded_lines = parse_first_u64(excluded_line);
         let (matched_domains, matched_cidrs) = if let Some(paren_start) = excluded_line.find('(') {
             let paren_content = &excluded_line[paren_start..];
@@ -344,15 +377,15 @@ mod tests {
         };
 
         // Passthrough line: "Passthrough: N IPs, M CIDRs"
-        let passthrough_line = lines[2];
+        let passthrough_line = lines[line_idx];
+        line_idx += 1;
         let passthrough_ips = parse_first_u64(passthrough_line);
         let after_ips = passthrough_line.find("IPs,").unwrap() + "IPs, ".len();
         let passthrough_cidrs = parse_first_u64(&passthrough_line[after_ips..]);
 
-        // Failed lines: optional, starting at line index 3
+        // Failed lines: optional
         let mut input_errors = [0u64; 5];
         let mut excl_errors = [0u64; 5];
-        let mut line_idx = 3;
 
         if line_idx < lines.len() && !lines[line_idx].starts_with("Time:") {
             let failed_line = lines[line_idx];
@@ -373,6 +406,7 @@ mod tests {
         ParsedSummary {
             resolved_domains,
             resolved_ips,
+            duplicate_entries_removed,
             excluded_lines,
             matched_domains,
             matched_cidrs,
@@ -452,6 +486,31 @@ mod tests {
         assert!(
             !excluded_line.contains('('),
             "excluded line should have no breakdown when count is zero, got: {excluded_line}"
+        );
+    }
+
+    /// Validates that `summarise()` includes the "Dedup:" line when
+    /// `duplicate_entries_removed` is greater than zero.
+    #[test]
+    fn summary_includes_dedup_when_nonzero() {
+        let m = Metrics::new();
+        m.add_duplicate_entries_removed(42);
+        let summary = m.summarise();
+        assert!(
+            summary.contains("Dedup:     42 entries removed"),
+            "summary should include Dedup: line when count > 0, got:\n{summary}"
+        );
+    }
+
+    /// Validates that `summarise()` omits the "Dedup:" line entirely when
+    /// `duplicate_entries_removed` is zero.
+    #[test]
+    fn summary_omits_dedup_when_zero() {
+        let m = Metrics::new();
+        let summary = m.summarise();
+        assert!(
+            !summary.contains("Dedup:"),
+            "summary should omit Dedup: line when count is zero, got:\n{summary}"
         );
     }
 
@@ -543,6 +602,7 @@ mod tests {
         fn summary_round_trip(
             resolved_domains in 0u64..100,
             resolved_ips in 0u64..100,
+            duplicate_entries_removed in 0u64..100,
             excluded_lines in 0u64..100,
             passthrough_ips in 0u64..100,
             passthrough_cidrs in 0u64..100,
@@ -570,6 +630,7 @@ mod tests {
             for _ in 0..excluded_lines {
                 m.add_excluded_line();
             }
+            m.add_duplicate_entries_removed(duplicate_entries_removed);
             for _ in 0..passthrough_ips {
                 m.add_passthrough_ip();
             }
@@ -622,6 +683,7 @@ mod tests {
 
             prop_assert_eq!(parsed.resolved_domains, resolved_domains);
             prop_assert_eq!(parsed.resolved_ips, resolved_ips);
+            prop_assert_eq!(parsed.duplicate_entries_removed, duplicate_entries_removed);
             prop_assert_eq!(parsed.excluded_lines, excluded_lines);
             prop_assert_eq!(parsed.passthrough_ips, passthrough_ips);
             prop_assert_eq!(parsed.passthrough_cidrs, passthrough_cidrs);

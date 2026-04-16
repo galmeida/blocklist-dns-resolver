@@ -117,7 +117,7 @@ alongside domain names. These entries bypass DNS resolution entirely, checked ag
 printf "dns.example.com\n192.0.2.1\n10.0.0.0/8\n" | blocklist-dns-resolver --exclude exclusions.txt
 ```
 
-Output:
+Output (order may vary):
 
 ```
 93.184.216.34             # dns.example.com
@@ -153,6 +153,32 @@ Bare IP passthrough entries use the existing single-IP exclusion check
 > **Note:** Passthrough classification applies only to stdin batch mode. The
 > single positional argument (`blocklist-dns-resolver example.com`) is always treated as a
 > domain name.
+
+## Input deduplication
+
+In batch mode, duplicate entries are automatically removed before resolution.
+When multiple blocklist sources are concatenated, the same domain, IP, or CIDR
+may appear more than once. The tool collapses these into a single entry so that
+each domain is resolved only once and each passthrough entry appears only once in
+the output.
+
+Domain deduplication is case-insensitive: `Example.COM` and `example.com` are
+treated as the same entry. Domains are lowercased using ASCII rules only (no
+Unicode or punycode normalization). IP addresses and CIDR ranges are
+deduplicated by their parsed value.
+
+```
+# These four input lines produce two entries:
+dns.example.com
+DNS.Example.COM
+192.0.2.1
+192.0.2.1
+```
+
+Output order in batch mode is non-deterministic. Domains are resolved
+concurrently, so the order of results has never been guaranteed. With
+deduplication the input set itself is also unordered: there is no
+first-occurrence guarantee among duplicates.
 
 ## Output format
 
@@ -241,7 +267,9 @@ After every run (unless `--quiet` is set), a summary is printed to stderr:
 
 ```
 Resolved:  3847 domains, 9203 IPs
+Dedup:     312 entries removed
 Excluded:  142 IPs (3 domains, 2 CIDR)
+Passthrough: 5 IPs, 2 CIDRs
 Failed:    47 input domains (39 DNS server, 8 network)
 Time:      34.2s
 ```
