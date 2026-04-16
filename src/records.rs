@@ -70,8 +70,7 @@ mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
     use proptest::prelude::*;
 
-    /// Validates: Requirements 7.1
-    /// Justification: Verifies that an A record round-trips correctly through
+    /// Verifies that an A record round-trips correctly through
     /// to_text/from_text with a concrete example. Catches basic serialization bugs.
     #[test]
     fn test_a_record_round_trip() {
@@ -82,8 +81,7 @@ mod tests {
         assert_eq!(parsed, record);
     }
 
-    /// Validates: Requirements 7.2
-    /// Justification: Verifies that an AAAA record round-trips correctly through
+    /// Verifies that an AAAA record round-trips correctly through
     /// to_text/from_text with a concrete example. Catches IPv6 serialization bugs.
     #[test]
     fn test_aaaa_record_round_trip() {
@@ -93,8 +91,7 @@ mod tests {
         assert_eq!(parsed, record);
     }
 
-    /// Validates: Requirements 7.3
-    /// Justification: Verifies that a CNAME record round-trips correctly through
+    /// Verifies that a CNAME record round-trips correctly through
     /// to_text/from_text. Catches string handling bugs in CNAME serialization.
     #[test]
     fn test_cname_record_round_trip() {
@@ -105,8 +102,7 @@ mod tests {
         assert_eq!(parsed, record);
     }
 
-    /// Validates: Requirements 7.1, 7.2, 7.3
-    /// Justification: Ensures from_text rejects unknown record types, preventing
+    /// Ensures from_text rejects unknown record types, preventing
     /// silent misclassification of DNS records.
     #[test]
     fn test_unknown_record_type() {
@@ -114,8 +110,7 @@ mod tests {
         assert_eq!(result, Err(ParseError::UnknownRecordType("MX".to_string())));
     }
 
-    /// Validates: Requirements 7.1
-    /// Justification: Ensures from_text rejects malformed IPv4 values rather than
+    /// Ensures from_text rejects malformed IPv4 values rather than
     /// panicking or producing garbage data.
     #[test]
     fn test_invalid_a_value() {
@@ -123,8 +118,7 @@ mod tests {
         assert!(matches!(result, Err(ParseError::InvalidValue(_))));
     }
 
-    /// Validates: Requirements 7.2
-    /// Justification: Ensures from_text rejects malformed IPv6 values rather than
+    /// Ensures from_text rejects malformed IPv6 values rather than
     /// panicking or producing garbage data.
     #[test]
     fn test_invalid_aaaa_value() {
@@ -132,7 +126,6 @@ mod tests {
         assert!(matches!(result, Err(ParseError::InvalidValue(_))));
     }
 
-    // Validates: Property 5 (DNS record serialization round-trip), Requirements 7.1
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -145,7 +138,6 @@ mod tests {
         }
     }
 
-    // Validates: Property 5 (DNS record serialization round-trip), Requirements 7.2
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -158,7 +150,6 @@ mod tests {
         }
     }
 
-    // Validates: Property 5 (DNS record serialization round-trip), Requirements 7.3
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]

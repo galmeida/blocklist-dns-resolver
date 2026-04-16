@@ -115,8 +115,7 @@ mod tests {
     use proptest::prelude::*;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-    /// Validates: Requirements 5.1, 5.2, 5.5, 5.6
-    /// Justification: Verifies that a single IPv4 address is formatted correctly
+    /// Verifies that a single IPv4 address is formatted correctly
     /// in dotted-decimal notation with the domain comment. Without this test,
     /// basic output formatting correctness would be unverified.
     #[test]
@@ -131,8 +130,7 @@ mod tests {
         assert_eq!(output, "93.184.216.34                           # example.com");
     }
 
-    /// Validates: Requirements 5.1, 5.2, 5.6
-    /// Justification: Verifies that a single IPv6 address is formatted correctly
+    /// Verifies that a single IPv6 address is formatted correctly
     /// in colon-hex notation with the domain comment.
     #[test]
     fn test_single_ipv6() {
@@ -146,8 +144,7 @@ mod tests {
         assert_eq!(output, "2606:2800:220:1:248:1893:25c8:1946      # example.com");
     }
 
-    /// Validates: Requirements 5.1, 5.2
-    /// Justification: Verifies that multiple IP addresses (both v4 and v6) each
+    /// Verifies that multiple IP addresses (both v4 and v6) each
     /// appear on their own line with the correct format.
     #[test]
     fn test_mixed_ipv4_and_ipv6() {
@@ -168,8 +165,7 @@ mod tests {
         assert_eq!(lines[2], "::1                                     # example.com");
     }
 
-    /// Validates: Requirement 5.3
-    /// Justification: Verifies that CNAME chain data present in ResolveResult
+    /// Verifies that CNAME chain data present in ResolveResult
     /// is completely ignored in the formatted output. Without this test, CNAME
     /// data could leak into user-visible output.
     #[test]
@@ -186,8 +182,7 @@ mod tests {
         assert!(!output.contains("target"));
     }
 
-    /// Validates: Requirement 5.4 (empty result)
-    /// Justification: Verifies that an empty ResolveResult produces an empty
+    /// Verifies that an empty ResolveResult produces an empty
     /// string, ensuring no spurious output when no addresses are found.
     #[test]
     fn test_empty_result() {
@@ -201,8 +196,7 @@ mod tests {
         assert_eq!(output, "");
     }
 
-    // Validates: Requirements 5.3 (Property 2: CNAME records excluded from output)
-    // Justification: Ensures that for any combination of non-empty CNAME chains and IP addresses,
+    // Ensures that for any combination of non-empty CNAME chains and IP addresses,
     // format_output never leaks CNAME domain strings into the output. Only IP address lines in
     // `<ip> # <domain>` format should appear. This property test catches regressions where CNAME
     // chain data could accidentally be included in user-visible output across the full input space.
@@ -249,7 +243,6 @@ mod tests {
         }
     }
 
-    /// Validates: Requirements 3.1, 3.5
     /// Single excluded IPv4 → excluded line format.
     #[test]
     fn test_single_excluded_ipv4() {
@@ -270,7 +263,6 @@ mod tests {
         assert_eq!(output, "# 10.0.0.1 - excluded: 10.0.0.1 (example.com)");
     }
 
-    /// Validates: Requirements 3.2, 3.5
     /// Single excluded IPv6 → excluded line format.
     #[test]
     fn test_single_excluded_ipv6() {
@@ -291,7 +283,6 @@ mod tests {
         assert_eq!(output, "# 2001:db8::1 - excluded: 2001:db8::1 (example.com)");
     }
 
-    /// Validates: Requirements 3.1, 3.2, 3.3, 3.6
     /// Mixed excluded and non-excluded IPs → mixed output, IPv4 before IPv6.
     #[test]
     fn test_mixed_excluded_and_normal() {
@@ -329,7 +320,6 @@ mod tests {
         assert_eq!(lines[3], "2001:db8::1                             # test.org");
     }
 
-    /// Validates: Requirements 3.4, 3.6
     /// All IPs in exclusion set → all excluded lines.
     #[test]
     fn test_all_excluded() {
@@ -359,7 +349,6 @@ mod tests {
         assert_eq!(lines[1], "# ::1 - excluded: ::1 (example.com)");
     }
 
-    /// Validates: Requirements 3.5
     /// Exclusion set has IPs but none match resolved IPs → all normal lines.
     #[test]
     fn test_none_excluded_with_nonempty_set() {
@@ -389,7 +378,6 @@ mod tests {
         assert_eq!(lines[1], "::1                                     # example.com");
     }
 
-    /// Validates: Requirements 3.5, 3.6
     /// Empty ResolveResult with non-empty exclusion set → empty string.
     #[test]
     fn test_empty_result_with_exclusions() {
@@ -416,8 +404,7 @@ mod tests {
         assert_eq!(output, "");
     }
 
-    // Validates: Requirements 2.2, 3.2, 5.1, 5.2, 5.5, 5.6 (Property 1: Output format correctness)
-    // Justification: Ensures that for any combination of IPv4/IPv6 addresses and any valid
+    // Ensures that for any combination of IPv4/IPv6 addresses and any valid
     // domain, format_output produces exactly one line per IP in the `<ip> # <domain>` format.
     // This property test catches formatting regressions across the full input space that
     // example-based tests alone would miss, such as edge-case IP representations or unusual
@@ -461,12 +448,6 @@ mod tests {
             }
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 5.2 — Unit tests for wildcard exclusion precedence (Property 3)
-    // Feature: exclusion-list-domain-support, Property 3: Wildcard exclusion precedence
-    // Validates: Requirements 2.2, 2.6, 3.3, 3.4
-    // ---------------------------------------------------------------
 
     /// Wildcard match with some IPs also in ip_map — all lines use wildcard
     /// pattern as reason (wildcard takes precedence over ip_map).
@@ -556,11 +537,6 @@ mod tests {
         assert_eq!(lines[0], "# 1.2.3.4 - excluded: *.example.com (example.com)");
         assert_eq!(lines[1], "# ::1 - excluded: *.example.com (example.com)");
     }
-
-    // ---------------------------------------------------------------
-    // Task 5.5 — Unit tests for updated formatter
-    // Validates: Requirements 2.2, 2.6, 3.1, 3.2, 3.3, 3.4, 3.5, 5.2
-    // ---------------------------------------------------------------
 
     /// Domain-reason exclusion: IP in ip_map with domain name as reason.
     #[test]
@@ -715,11 +691,6 @@ mod tests {
         assert_eq!(lines[2], "# ::1 - excluded: ::1 (example.com)");
     }
 
-    // ---------------------------------------------------------------
-    // Task 6.4 — New example tests for comment in exclusion output
-    // Validates: Requirements 4.1, 4.2, 4.3, 7.1, 7.2
-    // ---------------------------------------------------------------
-
     /// Exclusion with comment: output includes `[<comment>]` bracket section.
     #[test]
     fn test_exclusion_with_comment() {
@@ -779,12 +750,6 @@ mod tests {
         let output = format_output(&result, "sub.blocked.com", &exclusions);
         assert_eq!(output, "# 1.2.3.4 - excluded: *.blocked.com (sub.blocked.com) [ad network]");
     }
-
-    // ---------------------------------------------------------------
-    // Task 11.1 — Property 7: Exclusion output format correctness
-    // Feature: ip-network-mask-exclusion, Property 7: Exclusion output format correctness
-    // Validates: Requirements 4.1, 4.2
-    // ---------------------------------------------------------------
 
     /// Generates a valid DNS label (1–10 lowercase alphanumeric chars).
     fn arb_label() -> impl Strategy<Value = String> {
@@ -876,12 +841,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 11.2 — Property 8: Wildcard precedence over CIDR
-    // Feature: ip-network-mask-exclusion, Property 8: Wildcard precedence over CIDR
-    // Validates: Requirements 5.1
-    // ---------------------------------------------------------------
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -945,11 +904,6 @@ mod tests {
             }
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 4.4 — Unit tests for format_passthrough_entry
-    // Validates: Requirements 3.1, 3.2, 3.3, 4.1, 4.3, 4.5
-    // ---------------------------------------------------------------
 
     /// Bare IPv4 passthrough produces padded output with the IP as both
     /// the left-hand value and the source annotation.

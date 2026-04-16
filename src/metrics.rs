@@ -175,9 +175,8 @@ impl Metrics {
     /// Reads all internal counters and set cardinalities and returns the
     /// formatted execution summary string.
     ///
-    /// The output matches the agreed format from the design document. The
-    /// `Dedup:` line is omitted when no duplicate entries were removed. The
-    /// `Failed:` line and its sub-lines are omitted when the corresponding
+    /// The `Dedup:` line is omitted when no duplicate entries were removed.
+    /// The `Failed:` line and its sub-lines are omitted when the corresponding
     /// counts are zero. Error types with zero count are omitted from each
     /// breakdown.
     pub fn summarise(&self) -> String {
@@ -245,7 +244,7 @@ impl Metrics {
                     let breakdown = format_error_breakdown(&excl_errors);
                     out.push_str(&format!("           {excl_fail_total} exclusion entries ({breakdown})\n"));
                 } else {
-                    // Only exclusion failures, no input failures — this is the first sub-line
+                    // Only exclusion failures, no input failures: this is the first sub-line
                     let breakdown = format_error_breakdown(&excl_errors);
                     out.push_str(&format!("Failed:    {excl_fail_total} exclusion entries ({breakdown})\n"));
                 }
@@ -321,7 +320,7 @@ mod tests {
         for (i, label) in labels.iter().enumerate() {
             // Match "N label" where label may be followed by comma, paren, or end
             let pattern = format!("(\\d+) {label}");
-            if let Some(cap) = regex_find(&pattern, breakdown) {
+            if let Some(cap) = find_labeled_count(&pattern, breakdown) {
                 counts[i] = cap;
             }
         }
@@ -330,7 +329,7 @@ mod tests {
 
     /// Finds the first match of `(\d+) <suffix>` in the text and returns the
     /// captured number. Uses simple string searching to avoid a regex dependency.
-    fn regex_find(pattern_label: &str, text: &str) -> Option<u64> {
+    fn find_labeled_count(pattern_label: &str, text: &str) -> Option<u64> {
         // pattern_label is like "(\d+) network" — extract the label after "(\d+) "
         let label = &pattern_label[6..];
         let idx = text.find(label)?;
@@ -425,9 +424,9 @@ mod tests {
         }
     }
 
-    // ── Unit tests for Metrics helper methods (Task 3.6) ───────────────
+    // ── Unit tests for Metrics helper methods ─────────────────────────
 
-    /// Validates that `set_total_domains` stores a value retrievable via
+    /// Verifies that `set_total_domains` stores a value retrievable via
     /// `total_domain_count`, confirming the atomic store/load round-trip.
     #[test]
     fn total_domains_round_trip() {
@@ -439,7 +438,7 @@ mod tests {
         assert_eq!(m.total_domain_count(), 0);
     }
 
-    /// Validates that `elapsed()` returns a non-zero duration after a short
+    /// Verifies that `elapsed()` returns a non-zero duration after a short
     /// sleep, confirming the `Mutex<Instant>` timing mechanism works.
     #[test]
     fn elapsed_returns_nonzero_after_delay() {
@@ -449,8 +448,8 @@ mod tests {
         assert!(m.elapsed() > std::time::Duration::ZERO);
     }
 
-    /// Validates that `summarise()` omits the "Failed:" line entirely when
-    /// all input and exclusion error counts are zero (Requirement 4.8).
+    /// Verifies that `summarise()` omits the "Failed:" line entirely when
+    /// all input and exclusion error counts are zero.
     #[test]
     fn summary_omits_failed_when_no_errors() {
         let m = Metrics::new();
@@ -468,8 +467,8 @@ mod tests {
         );
     }
 
-    /// Validates that `summarise()` shows "Excluded:  0 IPs" with no
-    /// parenthetical breakdown when the excluded count is zero (Requirement 4.9).
+    /// Verifies that `summarise()` shows "Excluded:  0 IPs" with no
+    /// parenthetical breakdown when the excluded count is zero.
     #[test]
     fn summary_excluded_zero_no_breakdown() {
         let m = Metrics::new();
@@ -489,7 +488,7 @@ mod tests {
         );
     }
 
-    /// Validates that `summarise()` includes the "Dedup:" line when
+    /// Verifies that `summarise()` includes the "Dedup:" line when
     /// `duplicate_entries_removed` is greater than zero.
     #[test]
     fn summary_includes_dedup_when_nonzero() {
@@ -502,7 +501,7 @@ mod tests {
         );
     }
 
-    /// Validates that `summarise()` omits the "Dedup:" line entirely when
+    /// Verifies that `summarise()` omits the "Dedup:" line entirely when
     /// `duplicate_entries_removed` is zero.
     #[test]
     fn summary_omits_dedup_when_zero() {
@@ -515,9 +514,7 @@ mod tests {
     }
 
     proptest! {
-        /// Feature: structured-logging, Property 2: Error variant counter correctness
-        ///
-        /// **Validates: Requirements 3.3, 11.3, 11.4**
+        /// Error variant counter correctness
         #[test]
         fn error_variant_counter_correctness(
             net_count in 0u64..50,
@@ -592,12 +589,7 @@ mod tests {
             prop_assert_eq!(excl_sum, total);
         }
 
-        /// Feature: structured-logging, Property 1: Summary round-trip
-        ///
-        /// **Validates: Requirements 4.2, 4.3, 4.4, 4.5, 4.7, 4.8, 4.9, 11.2, 11.5, 11.6**
-        /// Feature: ip-cidr-input, Property 5: Summary round-trip with passthrough counters
-        ///
-        /// **Validates: Requirements 5.4, 5.5**
+        /// Summary round-trip with passthrough counters
         #[test]
         fn summary_round_trip(
             resolved_domains in 0u64..100,

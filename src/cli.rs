@@ -68,8 +68,7 @@ mod tests {
 
     use super::*;
 
-    /// Validates: Requirement 1.2
-    /// Justification: Confirms the CLI accepts a single positional domain argument
+    /// Confirms the CLI accepts a single positional domain argument
     /// and correctly stores it as Some. Without this test, a regression in the clap
     /// derive configuration could silently break the primary input path.
     #[test]
@@ -78,8 +77,7 @@ mod tests {
         assert_eq!(cli.domain.unwrap(), "example.com");
     }
 
-    /// Validates: Requirement 1.1
-    /// Justification: Ensures the CLI accepts invocations with no arguments
+    /// Ensures the CLI accepts invocations with no arguments
     /// (stdin mode). No positional arg means domain is None, triggering stdin
     /// reading.
     #[test]
@@ -88,8 +86,7 @@ mod tests {
         assert!(result.is_ok(), "Expected success when no arguments provided (stdin mode)");
     }
 
-    /// Validates: Requirement 1.3
-    /// Justification: Verifies that extra positional arguments are rejected. Without
+    /// Verifies that extra positional arguments are rejected. Without
     /// this test, the CLI could silently ignore extra arguments, masking user typos
     /// or misuse.
     #[test]
@@ -98,8 +95,7 @@ mod tests {
         assert!(result.is_err(), "Expected error when extra arguments provided");
     }
 
-    /// Validates: Requirement 1.4
-    /// Justification: Confirms the help text documents all six exit codes (0–5) so
+    /// Confirms the help text documents all six exit codes (0–5) so
     /// users and scripts can rely on them. Removing this test would leave the exit
     /// code documentation unverified, risking silent omission of critical operational
     /// information.
@@ -122,8 +118,7 @@ mod tests {
         assert!(help.contains("Internal error"), "Help should describe exit code 6");
     }
 
-    /// Validates: Requirement 1.1
-    /// Justification: Confirms that parsing with no positional argument yields
+    /// Confirms that parsing with no positional argument yields
     /// domain as None, which triggers stdin reading mode.
     #[test]
     fn test_cli_domain_optional() {
@@ -131,8 +126,7 @@ mod tests {
         assert!(cli.domain.is_none(), "Expected domain to be None when no arg provided");
     }
 
-    /// Validates: Requirement 1.2
-    /// Justification: Confirms that parsing with a positional argument yields
+    /// Confirms that parsing with a positional argument yields
     /// domain as Some with the correct value.
     #[test]
     fn test_cli_domain_provided() {
@@ -140,8 +134,7 @@ mod tests {
         assert_eq!(cli.domain, Some("example.com".to_string()));
     }
 
-    /// Validates: Requirement 1.3
-    /// Justification: Confirms the help text includes exit code 5 for batch mode
+    /// Confirms the help text includes exit code 5 for batch mode
     /// mixed error types, so users know about the new exit code.
     #[test]
     fn test_cli_help_exit_code_5() {
@@ -149,8 +142,7 @@ mod tests {
         assert!(help.contains("Multiple error types"), "Help should document exit code 5 (Multiple error types)");
     }
 
-    /// Validates: Requirement 1.2
-    /// Justification: Confirms that when no `--threads` flag is provided, the
+    /// Confirms that when no `--threads` flag is provided, the
     /// default value of 10 is used. This ensures users get a reasonable
     /// concurrency level without needing to specify the flag explicitly.
     #[test]
@@ -159,8 +151,7 @@ mod tests {
         assert_eq!(cli.threads, 10, "Default threads should be 10");
     }
 
-    /// Validates: Requirement 1.1
-    /// Justification: Confirms the short flag `-t` correctly sets the threads
+    /// Confirms the short flag `-t` correctly sets the threads
     /// value. Users expect `-t 5` to be equivalent to `--threads 5` for
     /// convenience in interactive use.
     #[test]
@@ -169,8 +160,7 @@ mod tests {
         assert_eq!(cli.threads, 5, "Short flag -t should set threads");
     }
 
-    /// Validates: Requirement 1.1
-    /// Justification: Confirms the long flag `--threads` correctly sets the
+    /// Confirms the long flag `--threads` correctly sets the
     /// threads value. The long form is important for readability in scripts
     /// and documentation.
     #[test]
@@ -179,8 +169,7 @@ mod tests {
         assert_eq!(cli.threads, 20, "Long flag --threads should set threads");
     }
 
-    /// Validates: Requirement 1.3
-    /// Justification: Confirms that `--threads 0` is rejected by clap's
+    /// Confirms that `--threads 0` is rejected by clap's
     /// value_parser range constraint. Zero concurrent tasks is nonsensical
     /// and must be caught before any resolution logic runs.
     #[test]
@@ -189,8 +178,7 @@ mod tests {
         assert!(result.is_err(), "threads=0 should be rejected");
     }
 
-    /// Validates: Requirement 1.5
-    /// Justification: Confirms that a positional domain argument and the
+    /// Confirms that a positional domain argument and the
     /// `-t` flag can coexist in the same invocation. The threads value is
     /// parsed correctly alongside the domain, even though it will be ignored
     /// in single-domain mode.
@@ -201,8 +189,7 @@ mod tests {
         assert_eq!(cli.threads, 5, "Threads should be parsed alongside domain");
     }
 
-    /// Validates: Requirement 4.1
-    /// Justification: Confirms the help text documents the threads flag with
+    /// Confirms the help text documents the threads flag with
     /// its short form, long form, default value, and description. Users rely
     /// on `--help` to discover available options.
     #[test]
@@ -214,8 +201,7 @@ mod tests {
         assert!(help.contains("concurrent"), "Help should describe the threads flag purpose");
     }
 
-    /// Validates: Requirements 1.1, 1.5
-    /// Justification: Confirms `--exclude /path/to/file` parses into
+    /// Confirms `--exclude /path/to/file` parses into
     /// Some(PathBuf) with the correct path value.
     #[test]
     fn test_exclude_long_flag() {
@@ -227,8 +213,7 @@ mod tests {
         );
     }
 
-    /// Validates: Requirements 1.2, 1.5
-    /// Justification: Confirms `-e /path/to/file` (short alias) parses into
+    /// Confirms `-e /path/to/file` (short alias) parses into
     /// Some(PathBuf) with the correct path value.
     #[test]
     fn test_exclude_short_flag() {
@@ -240,8 +225,7 @@ mod tests {
         );
     }
 
-    /// Validates: Requirement 1.3
-    /// Justification: Confirms that when `--exclude` is omitted, the exclude
+    /// Confirms that when `--exclude` is omitted, the exclude
     /// field is None, meaning no exclusion filtering is applied.
     #[test]
     fn test_exclude_omitted() {
@@ -252,8 +236,7 @@ mod tests {
         );
     }
 
-    /// Validates: Requirement 1.5
-    /// Justification: Confirms the help text documents the `--exclude` flag
+    /// Confirms the help text documents the `--exclude` flag
     /// with its short form `-e` and value name `FILE`.
     #[test]
     fn test_help_contains_exclude_flag() {
@@ -263,8 +246,7 @@ mod tests {
         assert!(help.contains("FILE"), "Help should contain value name FILE");
     }
 
-    /// Validates: Requirement 1.2
-    /// Justification: Confirms the default log level is `error` when
+    /// Confirms the default log level is `error` when
     /// `--log-level` is omitted. Users expect a quiet-by-default experience
     /// where only errors surface without explicit opt-in.
     #[test]
@@ -273,8 +255,7 @@ mod tests {
         assert_eq!(cli.log_level, LogLevel::Error);
     }
 
-    /// Validates: Requirement 1.3
-    /// Justification: Confirms `--quiet` sets the quiet flag to true. This
+    /// Confirms `--quiet` sets the quiet flag to true. This
     /// is the primary mechanism for suppressing all stderr output.
     #[test]
     fn test_quiet_long_flag() {
@@ -282,8 +263,7 @@ mod tests {
         assert!(cli.quiet);
     }
 
-    /// Validates: Requirement 1.3
-    /// Justification: Confirms `-q` (short form) sets the quiet flag to
+    /// Confirms `-q` (short form) sets the quiet flag to
     /// true, matching the long `--quiet` behavior.
     #[test]
     fn test_quiet_short_flag() {
@@ -291,8 +271,7 @@ mod tests {
         assert!(cli.quiet);
     }
 
-    /// Validates: Requirement 1.4
-    /// Justification: Confirms clap rejects invocations that provide both
+    /// Confirms clap rejects invocations that provide both
     /// `--quiet` and `--log-level`. These flags are mutually exclusive —
     /// allowing both would create ambiguous behavior.
     #[test]
@@ -301,8 +280,7 @@ mod tests {
         assert!(result.is_err(), "--quiet and --log-level must conflict");
     }
 
-    /// Validates: Requirement 1.4
-    /// Justification: Confirms the conflict also triggers when using the
+    /// Confirms the conflict also triggers when using the
     /// short `-q` form alongside `--log-level`.
     #[test]
     fn test_quiet_short_conflicts_with_log_level() {
@@ -310,8 +288,7 @@ mod tests {
         assert!(result.is_err(), "-q and --log-level must conflict");
     }
 
-    /// Validates: Requirements 1.1, 1.2, 7.1, 7.2, 7.3
-    /// Justification: Confirms `--server 9.9.9.9` stores the raw address
+    /// Confirms `--server 9.9.9.9` stores the raw address
     /// string as `Some("9.9.9.9")` with no transformation. This is the
     /// primary long-form usage path for specifying a custom DNS server.
     #[test]
@@ -320,8 +297,7 @@ mod tests {
         assert_eq!(cli.server, Some("9.9.9.9".to_string()));
     }
 
-    /// Validates: Requirements 1.1, 1.2, 1.5
-    /// Justification: Confirms `-s 9.9.9.9` (short alias) stores the raw
+    /// Confirms `-s 9.9.9.9` (short alias) stores the raw
     /// address string identically to the long form. Users expect `-s` to be
     /// a convenient shorthand for `--server`.
     #[test]
@@ -330,8 +306,7 @@ mod tests {
         assert_eq!(cli.server, Some("9.9.9.9".to_string()));
     }
 
-    /// Validates: Requirements 1.3
-    /// Justification: Confirms that omitting `--server` yields `None`,
+    /// Confirms that omitting `--server` yields `None`,
     /// preserving the default system resolver behavior.
     #[test]
     fn test_server_omitted() {
@@ -339,8 +314,7 @@ mod tests {
         assert!(cli.server.is_none(), "server should be None when --server is omitted");
     }
 
-    /// Validates: Requirements 1.4, 1.5, 7.1, 7.2, 7.3
-    /// Justification: Confirms the help text documents the `--server` flag
+    /// Confirms the help text documents the `--server` flag
     /// with its short form `-s`, value name `ADDR`, example address formats,
     /// and the "system resolver" bypass description. Users rely on `--help`
     /// to discover accepted formats.
@@ -357,9 +331,6 @@ mod tests {
         assert!(help.contains("system resolver"), "Help should mention system resolver bypass");
     }
 
-    // Feature: custom-dns-server, Property 4: CLI raw string preservation
-    // **Validates: Requirements 1.2**
-    //
     // For any non-empty string passed via `--server`, `Cli.server` equals
     // `Some` of that exact string with no transformation.
     proptest! {

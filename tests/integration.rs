@@ -3,8 +3,7 @@ use std::process::{Command, Stdio};
 
 use tempfile::NamedTempFile;
 
-/// Validates: Requirements 1.1, 6.5
-/// Justification: Confirms that invoking the binary with a valid, well-known
+/// Confirms that invoking the binary with a valid, well-known
 /// domain exits with code 0 and produces non-empty stdout. This end-to-end
 /// check ensures the full pipeline — argument parsing, DNS resolution, and
 /// output formatting — works together for the success path. Without this test,
@@ -30,8 +29,7 @@ fn test_valid_domain_exit_code_0() {
     );
 }
 
-/// Validates: Requirements 6.1
-/// Justification: Confirms that a domain with illegal characters (the `!` in
+/// Confirms that a domain with illegal characters (the `!` in
 /// "bad!domain") is rejected before any DNS query is attempted, producing exit
 /// code 1 and an "Error: " prefixed message on stderr. This guards against
 /// regressions in domain validation that could let malformed input reach the
@@ -58,8 +56,7 @@ fn test_invalid_domain_exit_code_1() {
     );
 }
 
-/// Validates: Requirements 1.1, 5.1, 6.5
-/// Justification: Verifies that the CLI output for a valid domain follows the
+/// Verifies that the CLI output for a valid domain follows the
 /// `<ip> # <domain>` format specified in the design. Checking for "# example.com"
 /// in stdout ensures the formatter is correctly appending the queried domain as
 /// a comment on each output line. Without this test, the output format contract
@@ -86,8 +83,7 @@ fn test_cli_with_valid_domain() {
     );
 }
 
-/// Validates: Requirements 1.1, 5.1, 5.2
-/// Justification: Confirms that piping a list of domain names via stdin causes
+/// Confirms that piping a list of domain names via stdin causes
 /// the CLI to resolve each domain sequentially and produce output containing
 /// the `# <domain>` comment marker for every entry. This end-to-end check
 /// ensures the stdin reading, parsing, batch resolution, and formatting
@@ -129,8 +125,7 @@ fn test_stdin_batch_resolution() {
     );
 }
 
-/// Validates: Requirement 1.2
-/// Justification: Confirms that when a positional domain argument is provided
+/// Confirms that when a positional domain argument is provided
 /// alongside piped stdin input, the CLI resolves only the positional argument
 /// and ignores stdin entirely. This ensures the single-domain path takes
 /// precedence over stdin mode, preventing accidental batch resolution when
@@ -166,8 +161,7 @@ fn test_stdin_with_positional_arg() {
     );
 }
 
-/// Validates: Requirements 5.3, 5.4
-/// Justification: Confirms that when a mix of valid and invalid domains is
+/// Confirms that when a mix of valid and invalid domains is
 /// piped via stdin, the CLI prints error messages to stderr for invalid
 /// domains and continues resolving the remaining valid domains without
 /// aborting. This ensures batch mode is resilient to individual failures.
@@ -209,8 +203,7 @@ fn test_stdin_invalid_domain_continues() {
     );
 }
 
-/// Validates: Requirement 6.3
-/// Justification: Confirms that when batch resolution encounters failures
+/// Confirms that when batch resolution encounters failures
 /// spanning multiple error types, the CLI exits with code 5 (Multiple error
 /// types). "bad!domain" triggers exit code 1 (invalid domain validation) and
 /// a non-existent but syntactically valid domain triggers exit code 3
@@ -242,8 +235,7 @@ fn test_stdin_exit_code_5() {
     );
 }
 
-/// Validates: Requirements 2.1, 3.1
-/// Justification: Confirms that piping valid domains with the `-t 3` flag
+/// Confirms that piping valid domains with the `-t 3` flag
 /// resolves all domains concurrently and exits with code 0. This verifies
 /// that the concurrent batch resolver processes every domain successfully
 /// when no errors occur, and that the `--threads` flag is correctly wired
@@ -285,8 +277,7 @@ fn test_concurrent_batch_all_succeed() {
     );
 }
 
-/// Validates: Requirements 2.5, 3.3
-/// Justification: Confirms that when a mix of valid and invalid domains is
+/// Confirms that when a mix of valid and invalid domains is
 /// piped via stdin, the CLI exits with code 5 (multiple error types). The
 /// input includes `bad!domain` (exit code 1, invalid domain) and
 /// `thisdomain-definitely-does-not-exist-xyz123.com` (exit code 3, NXDOMAIN),
@@ -319,8 +310,7 @@ fn test_concurrent_batch_mixed_errors() {
     );
 }
 
-/// Validates: Requirement 3.2
-/// Justification: Confirms that when all piped domains fail with the same
+/// Confirms that when all piped domains fail with the same
 /// error type (invalid domain, exit code 1), the CLI exits with that single
 /// error code rather than code 5. Using only `bad!domain`-style entries
 /// ensures all failures are invalid domain errors (code 1). This verifies
@@ -353,8 +343,7 @@ fn test_concurrent_batch_single_error_type() {
     );
 }
 
-/// Validates: Requirement 1.5
-/// Justification: Confirms that when a positional domain argument is provided
+/// Confirms that when a positional domain argument is provided
 /// alongside the `-t` flag, the CLI ignores the threads flag and resolves
 /// only the single positional domain. This ensures the single-domain path
 /// takes precedence over concurrent batch mode, preserving existing behavior
@@ -381,8 +370,7 @@ fn test_threads_flag_ignored_with_positional() {
     );
 }
 
-/// Validates: Requirements 5.1, 5.2, 5.3, 5.4
-/// Justification: Confirms that stdin parsing correctly filters comment lines,
+/// Confirms that stdin parsing correctly filters comment lines,
 /// blank lines, and inline comments when used with concurrent resolution.
 /// The input includes full comment lines (`# comment`), blank lines, and
 /// inline comments (`domain # inline comment`). Only the actual domain
@@ -425,8 +413,7 @@ fn test_stdin_parsing_preserved() {
     );
 }
 
-/// Validates: Requirements 2.1, 2.4, 3.1, 3.2, 4.1, 4.3, 4.5
-/// Justification: Confirms that mixed stdin input containing domains, bare IPs,
+/// Confirms that mixed stdin input containing domains, bare IPs,
 /// and CIDR ranges is processed correctly alongside an exclusion file. Non-excluded
 /// passthrough entries use the normal padded format, excluded passthrough entries
 /// use the commented exclusion format, and domain resolution output appears

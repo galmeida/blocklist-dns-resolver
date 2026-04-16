@@ -113,8 +113,8 @@ fn propagate_wildcard_ips(
     }
 }
 
-/// Formats and prints all results in input order, returning the aggregated
-/// exit code.
+/// Formats and prints all results in the order of the provided results slice,
+/// returning the aggregated exit code.
 ///
 /// For each result:
 /// 1. Emit warnings to stderr
@@ -448,7 +448,6 @@ mod tests {
 
     use crate::exclusion::CidrEntry;
 
-    /// Validates: Requirements 6.1
     /// Verifies that when no domains fail (empty error code set), the aggregate
     /// exit code is 0, indicating complete success. This is the happy-path
     /// baseline — without it, batch mode could incorrectly signal failure when
@@ -459,7 +458,6 @@ mod tests {
         assert_eq!(aggregate_exit_codes(&codes), 0);
     }
 
-    /// Validates: Requirements 6.2
     /// Verifies that when all failures share the same error type, the aggregate
     /// exit code equals that single type's code. This ensures callers can
     /// distinguish "all failures were network errors" from "mixed failures",
@@ -471,7 +469,6 @@ mod tests {
         assert_eq!(aggregate_exit_codes(&codes), 2);
     }
 
-    /// Validates: Requirements 6.3
     /// Verifies that when failures span multiple error types, the aggregate exit
     /// code is 5 (EXIT_MULTIPLE_ERRORS). Without this test, mixed-failure
     /// batches could silently return an arbitrary single error code, misleading
@@ -484,7 +481,7 @@ mod tests {
         assert_eq!(aggregate_exit_codes(&codes), 5);
     }
 
-    /// Generates a valid DNS label (1–10 lowercase alphanumeric chars).
+    /// Generates a valid DNS label (2–10 lowercase alphanumeric chars).
     fn arb_label() -> impl Strategy<Value = String> {
         "[a-z][a-z0-9]{0,8}[a-z0-9]"
     }
@@ -500,8 +497,6 @@ mod tests {
         arb_domain().prop_map(|base| (format!("*.{base}"), base, String::new()))
     }
 
-    // Feature: exclusion-list-domain-matching, Property 1: Pre-pass wildcard scanning correctness
-    // **Validates: Requirements 8.2, 8.5**
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -556,8 +551,6 @@ mod tests {
         }
     }
 
-    // Feature: structured-logging, Property 4: Wildcard match metrics recording
-    // **Validates: Requirements 5.2**
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -602,10 +595,7 @@ mod tests {
         }
     }
 
-    // Feature: stdin-domain-ingestion, Property 4: Exit code aggregation
-    // **Validates: Requirements 6.1, 6.2, 6.3**
-    //
-    // Generates a random Vec<i32> of exit codes sampled from {0, 1, 2, 3, 4},
+    // Generates a random Vec<i32> of exit codes sampled from {0, 1, 2, 3, 4, 6},
     // collects the non-zero codes into a HashSet, and verifies that
     // `aggregate_exit_codes` returns:
     // - 0 when the non-zero set is empty (all succeeded)
@@ -660,9 +650,6 @@ mod tests {
             })
     }
 
-    // Feature: exclusion-list-domain-matching, Property 2: Post-pass IP propagation
-    // **Validates: Requirements 1.1, 1.5, 9.2**
-    //
     // Generates random ResolveResults with IPv4/IPv6 addresses, random
     // wildcard_matched maps, and an empty initial cidr_entries. Runs
     // propagate_wildcard_ips and verifies every IP from matched domains
@@ -761,9 +748,6 @@ mod tests {
         }
     }
 
-    // Feature: exclusion-list-domain-matching, Property 3: First-entry-wins semantics
-    // **Validates: Requirements 1.3, 9.3**
-    //
     // Generates cidr_entries with pre-existing entries, then generates results
     // with overlapping IPs. Runs propagate_wildcard_ips and verifies original
     // entries are preserved at their original positions (first-entry-wins
@@ -855,9 +839,6 @@ mod tests {
         }
     }
 
-    // Feature: exclusion-list-domain-matching, Property 4: Shared IP exclusion across domains
-    // **Validates: Requirements 1.2**
-    //
     // Generates a shared IPv4 address, a wildcard-matched domain and a
     // non-matched domain both resolving to it. Runs propagate_wildcard_ips
     // to insert the shared IP into the exclusion map, then calls
@@ -928,9 +909,6 @@ mod tests {
         }
     }
 
-    // Feature: exclusion-list-domain-matching, Property 5: Empty wildcards no-op
-    // **Validates: Requirements 1.4, 2.2, 8.3, 9.4**
-    //
     // Generates random domain lists with empty wildcards and verifies
     // `build_wildcard_matched_map` returns an empty map. Then generates
     // random `cidr_entries` and runs `propagate_wildcard_ips` with an empty
@@ -984,11 +962,6 @@ mod tests {
             );
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 11.1 — Unit tests for `build_wildcard_matched_map`
-    // Validates: Requirements 8.1, 8.2, 8.3, 8.4, 8.5
-    // ---------------------------------------------------------------
 
     /// Domain matching a single wildcard produces the correct mapping.
     #[test]
@@ -1057,11 +1030,6 @@ mod tests {
         let result = build_wildcard_matched_map(&domains, &wildcards, &Arc::new(Metrics::new()));
         assert!(result.is_empty());
     }
-
-    // ---------------------------------------------------------------
-    // Task 11.2 — Unit tests for `propagate_wildcard_ips`
-    // Validates: Requirements 9.1, 9.2, 9.3, 9.4, 9.5
-    // ---------------------------------------------------------------
 
     /// Single matched domain with IPs inserts all addresses into cidr_entries.
     #[test]
@@ -1194,11 +1162,6 @@ mod tests {
         assert_eq!(matched.unwrap().original_text, "original-reason");
     }
 
-    // ---------------------------------------------------------------
-    // Task 11.3 — Unit tests for `format_and_print_results`
-    // Validates: Requirements 3.5, 4.1, 7.1, 7.2, 7.3, 7.4
-    // ---------------------------------------------------------------
-
     /// Mixed success and error results produce the correct aggregated exit code.
     #[test]
     fn test_format_and_print_mixed_results_exit_code() {
@@ -1278,11 +1241,6 @@ mod tests {
         let exit_code = format_and_print_results(&results, &exclusions, &Arc::new(Metrics::new()));
         assert_eq!(exit_code, 3);
     }
-
-    // ---------------------------------------------------------------
-    // Task 11.4 — Unit test for the shared IP scenario (motivating bug)
-    // Validates: Requirements 1.1, 1.2, 1.5
-    // ---------------------------------------------------------------
 
     /// Two domains resolve to the same IP; one matches a wildcard. After
     /// propagation, the non-matched domain's formatted output shows the

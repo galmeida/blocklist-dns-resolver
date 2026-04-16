@@ -486,28 +486,25 @@ fn compute_backoff(policy: &RetryPolicy, attempt: u32) -> Duration {
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    /// Justification: Confirms that a valid simple domain passes validation.
+    /// Confirms that a valid simple domain passes validation.
     #[test]
     fn test_valid_domain() {
         assert!(validate_domain("example.com").is_ok());
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that a valid subdomain passes validation.
+    /// Confirms that a valid subdomain passes validation.
     #[test]
     fn test_valid_subdomain() {
         assert!(validate_domain("sub.example.com").is_ok());
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that a single-label domain passes validation.
+    /// Confirms that a single-label domain passes validation.
     #[test]
     fn test_valid_single_label() {
         assert!(validate_domain("localhost").is_ok());
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that an empty domain is rejected, preventing
+    /// Confirms that an empty domain is rejected, preventing
     /// meaningless DNS queries.
     #[test]
     fn test_empty_domain_rejected() {
@@ -515,8 +512,7 @@ mod tests {
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that labels exceeding 63 characters are rejected
+    /// Confirms that labels exceeding 63 characters are rejected
     /// per DNS specification limits.
     #[test]
     fn test_label_too_long() {
@@ -526,63 +522,55 @@ mod tests {
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that illegal characters in labels are rejected.
+    /// Confirms that illegal characters in labels are rejected.
     #[test]
     fn test_illegal_characters() {
         let err = validate_domain("bad!.com").unwrap_err();
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that labels starting with a hyphen are rejected.
+    /// Confirms that labels starting with a hyphen are rejected.
     #[test]
     fn test_label_starts_with_hyphen() {
         let err = validate_domain("-bad.com").unwrap_err();
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that labels ending with a hyphen are rejected.
+    /// Confirms that labels ending with a hyphen are rejected.
     #[test]
     fn test_label_ends_with_hyphen() {
         let err = validate_domain("bad-.com").unwrap_err();
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that consecutive dots (empty labels) are rejected.
+    /// Confirms that consecutive dots (empty labels) are rejected.
     #[test]
     fn test_consecutive_dots() {
         let err = validate_domain("example..com").unwrap_err();
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that a leading dot (empty first label) is rejected.
+    /// Confirms that a leading dot (empty first label) is rejected.
     #[test]
     fn test_leading_dot() {
         let err = validate_domain(".example.com").unwrap_err();
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that a trailing dot (empty last label) is rejected.
+    /// Confirms that a trailing dot (empty last label) is rejected.
     #[test]
     fn test_trailing_dot() {
         let err = validate_domain("example.com.").unwrap_err();
         assert!(matches!(err, ResolveError::InvalidDomain(_)));
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that hyphens in the middle of labels are allowed.
+    /// Confirms that hyphens in the middle of labels are allowed.
     #[test]
     fn test_hyphen_in_middle_allowed() {
         assert!(validate_domain("my-domain.com").is_ok());
     }
 
-    /// Validates: Requirement 6.1
-    /// Justification: Confirms that a label at exactly 63 characters is accepted.
+    /// Confirms that a label at exactly 63 characters is accepted.
     #[test]
     fn test_label_exactly_63_chars() {
         let label = "a".repeat(63);
@@ -590,9 +578,8 @@ mod tests {
         assert!(validate_domain(&domain).is_ok());
     }
 
-    // ---- Unit Tests for 253-character total length check (Task 3.2) ----
+    // ---- Unit Tests for 253-character total length check ----
 
-    /// Validates: Requirements 2.1, 2.2, 2.3
     /// Confirms that a domain exceeding 253 characters is rejected with
     /// InvalidDomain mentioning "exceeds 253 characters", and that a domain
     /// exactly 253 characters with valid labels is accepted.
@@ -625,10 +612,8 @@ mod tests {
         );
     }
 
-    // ---- Property-Based Tests for Property 2: 253-character domain length boundary (Task 3.3) ----
+    // ---- Property-based tests for 253-character domain length boundary ----
 
-    // Feature: code-review-3-fixes, Property 2: 253-character domain length boundary
-    // **Validates: Requirements 2.1, 2.2**
     // Generates valid domain structures of varying total length around the
     // 253-char boundary and asserts that validate_domain accepts domains ≤253
     // chars and rejects domains >253 chars with InvalidDomain.
@@ -685,11 +670,9 @@ mod tests {
         }
     }
 
-    // ---- Property-Based Tests for Property 4: Invalid domain classification ----
+    // ---- Property-based tests for invalid domain classification ----
 
-    // Validates: Requirements 6.1
-    // **Validates: Requirements 6.1**
-    // Justification: Ensures that domains containing illegal characters (non-alphanumeric,
+    // Ensures that domains containing illegal characters (non-alphanumeric,
     // non-hyphen, non-dot) are always classified as InvalidDomain. Without this property test,
     // a regression allowing special characters through validation could lead to malformed DNS
     // queries or unexpected behavior downstream.
@@ -711,9 +694,7 @@ mod tests {
         }
     }
 
-    // Validates: Requirements 6.1
-    // **Validates: Requirements 6.1**
-    // Justification: Ensures that labels exceeding the DNS 63-character limit are always
+    // Ensures that labels exceeding the DNS 63-character limit are always
     // rejected. Without this test, oversized labels could slip through validation and cause
     // failures at the DNS protocol level or produce truncated queries.
     proptest! {
@@ -733,9 +714,7 @@ mod tests {
         }
     }
 
-    // Validates: Requirements 6.1
-    // **Validates: Requirements 6.1**
-    // Justification: Ensures that labels starting with a hyphen are always rejected.
+    // Ensures that labels starting with a hyphen are always rejected.
     // DNS labels must not begin with a hyphen per RFC 952/1123. Without this test,
     // hyphen-prefixed labels could bypass validation and produce invalid DNS queries.
     proptest! {
@@ -754,9 +733,7 @@ mod tests {
         }
     }
 
-    // Validates: Requirements 6.1
-    // **Validates: Requirements 6.1**
-    // Justification: Ensures that labels ending with a hyphen are always rejected.
+    // Ensures that labels ending with a hyphen are always rejected.
     // DNS labels must not end with a hyphen per RFC 952/1123. Without this test,
     // hyphen-suffixed labels could bypass validation and produce invalid DNS queries.
     proptest! {
@@ -775,9 +752,7 @@ mod tests {
         }
     }
 
-    /// Validates: Requirements 6.1
-    /// **Validates: Requirements 6.1**
-    /// Justification: Ensures that empty strings are always classified as InvalidDomain.
+    /// Ensures that empty strings are always classified as InvalidDomain.
     /// An empty domain name is meaningless for DNS resolution and must be caught at
     /// validation time. Without this test, empty input could reach the DNS query layer
     /// and cause confusing errors.
@@ -791,10 +766,9 @@ mod tests {
         }
     }
 
-    // ---- Property-Based Tests for Property 3: CNAME cycle detection ----
+    // ---- Property-based tests for CNAME cycle detection ----
 
-    // **Validates: Requirements 4.4**
-    // Justification: Ensures that CNAME cycles are always detected regardless of chain
+    // Ensures that CNAME cycles are always detected regardless of chain
     // length or where the cycle occurs. Without this property test, a regression in cycle
     // detection could cause the resolver to loop indefinitely when encountering circular
     // CNAME references, hanging the CLI and consuming resources.
@@ -826,8 +800,7 @@ mod tests {
         }
     }
 
-    // **Validates: Requirements 4.4**
-    // Justification: Ensures that CNAME chains exceeding the 10-level depth limit are
+    // Ensures that CNAME chains exceeding the 10-level depth limit are
     // always rejected. Without this property test, a regression in depth checking could
     // allow unbounded CNAME following, leading to excessive DNS queries and potential
     // denial-of-service conditions when resolving deeply nested CNAME chains.
@@ -856,10 +829,9 @@ mod tests {
         }
     }
 
-    // ---- Unit Tests for resolver (Task 6.5) ----
+    // ---- Unit Tests for resolver ----
 
-    /// Validates: Requirements 4.3
-    /// Justification: Confirms that a CNAME chain of 10 entries (the maximum)
+    /// Confirms that a CNAME chain of 10 entries (the maximum)
     /// rejects a new 11th domain with CnameChainError. Without this test, the
     /// depth limit could silently allow unbounded CNAME following, leading to
     /// excessive DNS queries or denial-of-service conditions.
@@ -879,8 +851,7 @@ mod tests {
         }
     }
 
-    /// Validates: Requirements 4.1
-    /// Justification: Confirms that a single CNAME entry in the chain allows
+    /// Confirms that a single CNAME entry in the chain allows
     /// adding a new (different) domain. This verifies the resolver can follow
     /// at least one CNAME hop without erroneously rejecting it.
     #[test]
@@ -891,8 +862,7 @@ mod tests {
         assert!(result.is_ok(), "Expected Ok for single CNAME follow, got: {result:?}");
     }
 
-    /// Validates: Requirements 4.2
-    /// Justification: Confirms that a multi-level CNAME chain (5 entries) allows
+    /// Confirms that a multi-level CNAME chain (5 entries) allows
     /// adding a new domain that is not already in the chain. This verifies the
     /// resolver can follow multiple CNAME hops within the depth limit.
     #[test]
@@ -905,8 +875,7 @@ mod tests {
         assert!(result.is_ok(), "Expected Ok for 5-level CNAME chain, got: {result:?}");
     }
 
-    /// Validates: Requirements 4.3
-    /// Justification: Confirms that building a chain incrementally up to 11
+    /// Confirms that building a chain incrementally up to 11
     /// entries triggers CnameChainError at the 11th addition. This simulates
     /// the real resolver behavior of adding one CNAME at a time and verifies
     /// the depth limit is enforced precisely at the boundary.
@@ -930,8 +899,7 @@ mod tests {
         }
     }
 
-    /// Validates: Requirements 5.4
-    /// Justification: Confirms that an empty ResolveResult (no IPv4 or IPv6
+    /// Confirms that an empty ResolveResult (no IPv4 or IPv6
     /// addresses) correctly represents the "no IP addresses found" state.
     /// Without this test, the downstream formatter or main function could
     /// mishandle the empty-result case, producing incorrect output.
@@ -947,14 +915,12 @@ mod tests {
         assert!(result.ipv6_addresses.is_empty(), "Expected empty ipv6_addresses");
     }
 
-    // ---- Preservation Property Tests (Task 2) ----
-    // **Validates: Requirements 3.1, 3.2, 3.3, 3.4, 3.5, 3.6**
+    // ---- Preservation Property Tests ----
     //
     // These tests capture the CURRENT (correct) behavior for inputs where the
     // bug condition does NOT hold. They must PASS on unfixed code, confirming
     // the baseline behavior to preserve after the fix is applied.
 
-    // **Validates: Requirements 3.1**
     // Preservation: When both A and AAAA succeed for a hop, no warnings are
     // emitted and all IPs are available. This must remain true after the fix.
     proptest! {
@@ -993,7 +959,6 @@ mod tests {
         }
     }
 
-    // **Validates: Requirements 3.2**
     // Preservation: When both A and AAAA fail on the first hop (not a CNAME
     // target, empty chain), the helper produces warnings (in the real code,
     // resolve_domain() would early-return with an error before reaching this
@@ -1041,14 +1006,12 @@ mod tests {
         }
     }
 
-    // ---- Bug Condition Exploration Tests (Task 1) ----
-    // **Validates: Requirements 1.1, 1.2, 1.3, 1.4**
+    // ---- Bug Condition Exploration Tests ----
     //
     // These tests encode the EXPECTED (correct) behavior. They are expected to
     // FAIL on unfixed code, confirming the bug exists. Once the fix is applied,
     // they should PASS.
 
-    /// Validates: Requirements 1.1
     /// Scenario A: A query returns records, AAAA query returns Err.
     /// Expected: no warnings for this hop (partial success is fine).
     /// On UNFIXED code: FAILS because the buggy logic emits a warning for the AAAA failure.
@@ -1075,7 +1038,6 @@ mod tests {
         );
     }
 
-    /// Validates: Requirements 1.2
     /// Scenario B: AAAA query returns records, A query returns Err.
     /// Expected: no warnings for this hop (partial success is fine).
     /// On UNFIXED code: FAILS because the buggy logic emits a warning for the A failure.
@@ -1102,7 +1064,6 @@ mod tests {
         );
     }
 
-    /// Validates: Requirements 1.3
     /// Scenario C: CNAME target where A succeeds but AAAA fails.
     /// Expected: no warning for that CNAME hop.
     /// On UNFIXED code: FAILS because the buggy logic emits a warning for the AAAA failure.
@@ -1131,7 +1092,6 @@ mod tests {
         );
     }
 
-    /// Validates: Requirements 1.4
     /// Scenario D: CNAME target where both A and AAAA fail.
     /// Expected: warning includes original domain and CNAME chain context.
     /// On UNFIXED code: FAILS because the buggy logic emits two separate warnings
@@ -1184,7 +1144,6 @@ mod tests {
         );
     }
 
-    // **Validates: Requirements 1.1, 1.2**
     // Property-based test: for any hop where one query fails but the other
     // returns at least one IP, no warnings should be emitted.
     proptest! {
@@ -1244,9 +1203,8 @@ mod tests {
         }
     }
 
-    // ---- Unit Tests for RetryPolicy (Task 2.2) ----
+    // ---- Unit Tests for RetryPolicy ----
 
-    /// Validates: Requirements 1.1, 1.2
     /// Confirms that `RetryPolicy::default()` returns the expected values:
     /// max_retries = 2, initial_backoff = 200ms, max_backoff = 1s.
     #[test]
@@ -1257,7 +1215,6 @@ mod tests {
         assert_eq!(policy.max_backoff, Duration::from_secs(1));
     }
 
-    /// Validates: Requirement 1.1
     /// Confirms that `RetryPolicy` fields can be constructed with custom values.
     #[test]
     fn test_retry_policy_field_construction() {
@@ -1271,7 +1228,6 @@ mod tests {
         assert_eq!(policy.max_backoff, Duration::from_secs(2));
     }
 
-    /// Validates: Requirement 9.2
     /// Confirms that the default policy total backoff is 600ms (200ms + 400ms).
     /// With max_retries = 2, initial_backoff = 200ms, multiplier = 2:
     ///   retry 0: 200ms, retry 1: 400ms → total = 600ms.
@@ -1284,10 +1240,8 @@ mod tests {
         assert_eq!(total, Duration::from_millis(600));
     }
 
-    // ---- Property-Based Tests for retry_with_backoff (Task 3) ----
+    // ---- Property-Based Tests for retry_with_backoff ----
 
-    // Feature: dns-retry, Property 1: Backoff computation correctness
-    // **Validates: Requirements 1.3, 2.6, 9.1**
     // Generates random RetryPolicy values and attempt indices, verifying that
     // compute_backoff returns min(initial_backoff * 2^attempt, max_backoff).
     proptest! {
@@ -1319,8 +1273,6 @@ mod tests {
         }
     }
 
-    // Feature: dns-retry, Property 3: Non-transient errors bypass retry
-    // **Validates: Requirements 2.5, 3.2, 3.3, 3.4, 3.5**
     // Generates random non-transient ResolveError variants and random RetryPolicy
     // values, verifying exactly 1 call to the resolution function.
     proptest! {
@@ -1379,8 +1331,6 @@ mod tests {
         }
     }
 
-    // Feature: dns-retry, Property 4: Retry exhaustion and call count bound
-    // **Validates: Requirements 2.4, 2.7, 2.8**
     // Generates random max_retries values, uses a mock closure that always
     // returns NetworkError, and verifies call count equals max_retries + 1.
     proptest! {
@@ -1431,10 +1381,9 @@ mod tests {
         }
     }
 
-    // ---- Unit Tests for DNS server address parsing and resolver construction (Task 2.3) ----
+    // ---- Unit Tests for DNS server address parsing and resolver construction ----
 
-    /// Validates: Requirements 2.1, 5.1
-    /// Justification: Confirms that a bare IPv4 address is parsed with default
+    /// Confirms that a bare IPv4 address is parsed with default
     /// port 53. Without this test, a regression could silently assign the wrong
     /// default port, causing queries to fail against standard DNS servers.
     #[test]
@@ -1443,8 +1392,7 @@ mod tests {
         assert_eq!(result, "9.9.9.9:53".parse::<SocketAddr>().unwrap());
     }
 
-    /// Validates: Requirements 2.2, 5.1
-    /// Justification: Confirms that an IPv4 address with an explicit port
+    /// Confirms that an IPv4 address with an explicit port
     /// preserves the user-specified port. Without this test, the parser could
     /// silently override the port with the default, breaking non-standard
     /// server configurations.
@@ -1454,8 +1402,7 @@ mod tests {
         assert_eq!(result, "9.9.9.9:5353".parse::<SocketAddr>().unwrap());
     }
 
-    /// Validates: Requirements 2.3, 5.1
-    /// Justification: Confirms that a bare IPv6 address is parsed with default
+    /// Confirms that a bare IPv6 address is parsed with default
     /// port 53. Without this test, IPv6-only users could silently get the wrong
     /// port or a parse failure.
     #[test]
@@ -1464,8 +1411,7 @@ mod tests {
         assert_eq!(result, "[2620:fe::fe]:53".parse::<SocketAddr>().unwrap());
     }
 
-    /// Validates: Requirements 2.4, 5.1
-    /// Justification: Confirms that a bracketed IPv6 address with explicit port
+    /// Confirms that a bracketed IPv6 address with explicit port
     /// is parsed correctly. Without this test, the bracketed format could be
     /// rejected or the port silently overridden.
     #[test]
@@ -1474,8 +1420,7 @@ mod tests {
         assert_eq!(result, "[2620:fe::fe]:53".parse::<SocketAddr>().unwrap());
     }
 
-    /// Validates: Requirements 2.5, 5.1
-    /// Justification: Confirms that a non-IP string returns InternalError
+    /// Confirms that a non-IP string returns InternalError
     /// containing the original input. Without this test, malformed addresses
     /// could produce confusing errors or silently succeed.
     #[test]
@@ -1492,8 +1437,7 @@ mod tests {
         }
     }
 
-    /// Validates: Requirements 3.1, 3.3, 3.4
-    /// Justification: Confirms that `build_resolver_with_server` constructs a
+    /// Confirms that `build_resolver_with_server` constructs a
     /// resolver without error for a valid address. Without this test, resolver
     /// construction regressions could go undetected until runtime.
     #[test]
@@ -1502,10 +1446,8 @@ mod tests {
         let _resolver = build_resolver_with_server(sock);
     }
 
-    // ---- Property-Based Test for Property 1: Bare IP address parsing defaults to port 53 ----
+    // ---- Property-based test for bare IP address parsing defaults to port 53 ----
 
-    // Feature: custom-dns-server, Property 1: Bare IP address parsing defaults to port 53
-    // **Validates: Requirements 2.1, 2.3**
     // Generates random IpAddr values (both IPv4 and IPv6), formats them as bare
     // strings, parses with parse_dns_server_address, and asserts the IP matches
     // the original and the port defaults to 53.
@@ -1520,10 +1462,8 @@ mod tests {
         }
     }
 
-    // ---- Property-Based Test for Property 2: IP-with-port address parsing round-trip ----
+    // ---- Property-based test for IP-with-port address parsing round-trip ----
 
-    // Feature: custom-dns-server, Property 2: IP-with-port address parsing round-trip
-    // **Validates: Requirements 2.2, 2.4**
     // Generates random IpAddr + u16 port pairs (1–65535), formats with explicit
     // port (ip:port for IPv4, [ip]:port for IPv6), parses with
     // parse_dns_server_address, and asserts both IP and port match the originals.

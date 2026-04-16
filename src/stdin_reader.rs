@@ -100,9 +100,8 @@ mod tests {
             .collect()
     }
 
-    /// Validates: Requirements 2.1, 2.2
-    /// Justification: Confirms that clean domain lines (no comments, no extra
-    /// whitespace) are parsed and returned as-is after trimming.
+    /// Confirms that clean domain lines (no comments, no extra
+    /// whitespace) are parsed and returned after trimming and ASCII-lowercasing.
     #[test]
     fn test_parse_simple_domains() {
         let input = "example.com\ngoogle.com\nlocalhost\n";
@@ -115,8 +114,7 @@ mod tests {
         assert!(domains.contains(&"localhost"));
     }
 
-    /// Validates: Requirement 3.1
-    /// Justification: Confirms that full comment lines (first non-whitespace
+    /// Confirms that full comment lines (first non-whitespace
     /// character is `#`) are excluded from the output entirely.
     #[test]
     fn test_parse_comment_lines_skipped() {
@@ -126,8 +124,7 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    /// Validates: Requirement 3.2
-    /// Justification: Confirms that inline comments (text after `#`) are
+    /// Confirms that inline comments (text after `#`) are
     /// stripped and only the trimmed domain portion is returned.
     #[test]
     fn test_parse_inline_comments_stripped() {
@@ -140,8 +137,7 @@ mod tests {
         assert!(domains.contains(&"google.com"));
     }
 
-    /// Validates: Requirement 4.1
-    /// Justification: Confirms that blank lines and whitespace-only lines are
+    /// Confirms that blank lines and whitespace-only lines are
     /// silently skipped without producing any output entries.
     #[test]
     fn test_parse_empty_lines_skipped() {
@@ -151,8 +147,7 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    /// Validates: Requirement 3.3
-    /// Justification: Confirms that a line consisting only of a comment (e.g.
+    /// Confirms that a line consisting only of a comment (e.g.
     /// `# just a comment`) yields nothing after the inline comment is stripped
     /// and the remainder is trimmed to empty.
     #[test]
@@ -163,8 +158,7 @@ mod tests {
         assert!(result.is_empty());
     }
 
-    /// Validates: Requirements 2.1, 3.1, 3.2, 4.1
-    /// Justification: Exercises a realistic mixed input containing domains,
+    /// Exercises a realistic mixed input containing domains,
     /// full comment lines, inline comments, and blank lines to verify all
     /// parsing rules work together correctly.
     #[test]
@@ -187,8 +181,7 @@ example.com
         assert!(domains.contains(&"bad-site.org"));
     }
 
-    /// Validates: Requirements 1.1, 1.4
-    /// Justification: Confirms that a bare IPv4 address is classified as
+    /// Confirms that a bare IPv4 address is classified as
     /// `InputEntry::Ip`, not as a domain.
     #[test]
     fn test_parse_bare_ipv4() {
@@ -199,8 +192,7 @@ example.com
         assert!(result.contains(&InputEntry::Ip("192.168.1.1".parse().unwrap())));
     }
 
-    /// Validates: Requirements 1.1, 1.4
-    /// Justification: Confirms that a bare IPv6 address is classified as
+    /// Confirms that a bare IPv6 address is classified as
     /// `InputEntry::Ip`, not as a domain.
     #[test]
     fn test_parse_bare_ipv6() {
@@ -211,8 +203,7 @@ example.com
         assert!(result.contains(&InputEntry::Ip("::1".parse().unwrap())));
     }
 
-    /// Validates: Requirements 1.2, 1.4
-    /// Justification: Confirms that a CIDR range is classified as
+    /// Confirms that a CIDR range is classified as
     /// `InputEntry::Cidr`, not as a domain or IP.
     #[test]
     fn test_parse_cidr_v4() {
@@ -223,8 +214,7 @@ example.com
         assert!(result.contains(&InputEntry::Cidr("10.0.0.0/8".parse().unwrap())));
     }
 
-    /// Validates: Requirements 1.2, 1.4
-    /// Justification: Confirms that an IPv6 CIDR range is classified as
+    /// Confirms that an IPv6 CIDR range is classified as
     /// `InputEntry::Cidr`.
     #[test]
     fn test_parse_cidr_v6() {
@@ -235,8 +225,7 @@ example.com
         assert!(result.contains(&InputEntry::Cidr("fd00::/8".parse().unwrap())));
     }
 
-    /// Validates: Requirements 1.1, 1.2, 1.3, 1.5
-    /// Justification: Exercises mixed input with domains, IPs, and CIDRs
+    /// Exercises mixed input with domains, IPs, and CIDRs
     /// alongside comments and blank lines to verify classification and
     /// comment-stripping work together.
     #[test]
@@ -261,12 +250,10 @@ bad-site.org
         assert!(result.contains(&InputEntry::Cidr("fd00::/64".parse().unwrap())));
     }
 
-    // --- Dedup-specific unit tests (Task 6.1) ---
+    // --- Dedup-specific unit tests ---
 
-    /// Validates that domain deduplication is case-insensitive: mixed-case
+    /// Verifies that domain deduplication is case-insensitive: mixed-case
     /// variants of the same domain collapse to a single lowercased entry.
-    ///
-    /// **Validates: Requirement 2.2**
     #[test]
     fn test_dedup_domain_case_insensitive() {
         let input = "Example.COM\nexample.com";
@@ -276,9 +263,7 @@ bad-site.org
         assert!(result.contains(&InputEntry::Domain("example.com".to_owned())));
     }
 
-    /// Validates that two identical domain lines produce a single entry.
-    ///
-    /// **Validates: Requirement 4.3**
+    /// Verifies that two identical domain lines produce a single entry.
     #[test]
     fn test_dedup_removes_exact_domain_duplicate() {
         let input = "example.com\nexample.com";
@@ -287,9 +272,7 @@ bad-site.org
         assert_eq!(result.len(), 1);
     }
 
-    /// Validates that two identical IP lines produce a single entry.
-    ///
-    /// **Validates: Requirement 3.1**
+    /// Verifies that two identical IP lines produce a single entry.
     #[test]
     fn test_dedup_removes_exact_ip_duplicate() {
         let input = "192.168.1.1\n192.168.1.1";
@@ -299,9 +282,7 @@ bad-site.org
         assert!(result.contains(&InputEntry::Ip("192.168.1.1".parse().unwrap())));
     }
 
-    /// Validates that two identical CIDR lines produce a single entry.
-    ///
-    /// **Validates: Requirement 3.2**
+    /// Verifies that two identical CIDR lines produce a single entry.
     #[test]
     fn test_dedup_removes_exact_cidr_duplicate() {
         let input = "10.0.0.0/8\n10.0.0.0/8";
@@ -311,10 +292,8 @@ bad-site.org
         assert!(result.contains(&InputEntry::Cidr("10.0.0.0/8".parse().unwrap())));
     }
 
-    /// Validates that overlapping CIDR ranges are NOT merged: different prefix
+    /// Verifies that overlapping CIDR ranges are NOT merged: different prefix
     /// lengths on the same network address remain as distinct entries.
-    ///
-    /// **Validates: Requirement 3.3**
     #[test]
     fn test_dedup_overlapping_cidrs_not_merged() {
         let input = "10.0.0.0/8\n10.0.0.0/16";
@@ -323,10 +302,8 @@ bad-site.org
         assert_eq!(result.len(), 2);
     }
 
-    /// Validates that empty, whitespace-only, and comment-only input produces
+    /// Verifies that empty, whitespace-only, and comment-only input produces
     /// an empty set.
-    ///
-    /// **Validates: Requirement 4.6**
     #[test]
     fn test_dedup_empty_input() {
         let m = Metrics::new();
@@ -341,10 +318,8 @@ bad-site.org
         assert!(result.is_empty());
     }
 
-    /// Validates that a single non-blank, non-comment line produces a set with
+    /// Verifies that a single non-blank, non-comment line produces a set with
     /// exactly one element, for each entry type (domain, IP, CIDR).
-    ///
-    /// **Validates: Requirement 4.7**
     #[test]
     fn test_dedup_single_entry() {
         let m = Metrics::new();
@@ -359,10 +334,8 @@ bad-site.org
         assert_eq!(result.len(), 1);
     }
 
-    /// Validates that the `duplicate_entries_removed` metric accurately reflects
+    /// Verifies that the `duplicate_entries_removed` metric accurately reflects
     /// the number of duplicate lines dropped during parsing.
-    ///
-    /// **Validates: Requirement 6.2**
     #[test]
     fn test_dedup_metrics_count() {
         let m = Metrics::new();
@@ -446,15 +419,12 @@ bad-site.org
         ]
     }
 
-    // Feature: dedup-input, Property 1: InputEntry Hash/Eq contract
-    // Validates: Requirements 1.2, 1.3, 1.4, 1.5
+    // --- InputEntry Hash/Eq contract ---
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
         /// Verifies that cloning an `InputEntry` preserves equality and hash,
         /// and that entries of different variants are never equal.
-        ///
-        /// **Validates: Requirements 1.2, 1.3, 1.4, 1.5**
         #[test]
         fn prop_input_entry_hash_eq_contract(
             entry in arb_input_entry(),
@@ -473,16 +443,13 @@ bad-site.org
         }
     }
 
-    // Feature: dedup-input, Property 2: Domain ASCII lowercasing
-    // Validates: Requirements 2.1, 2.3
+    // --- Domain ASCII lowercasing ---
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
         /// Verifies that `parse_lines` ASCII-lowercases domain strings: all
         /// ASCII uppercase bytes become lowercase and all non-uppercase ASCII
         /// bytes are preserved unchanged.
-        ///
-        /// **Validates: Requirements 2.1, 2.3**
         #[test]
         fn prop_domain_ascii_lowercasing(
             domain in arb_mixed_case_domain_str(),
@@ -512,8 +479,7 @@ bad-site.org
         }
     }
 
-    // Feature: ip-cidr-input, Property 1: Input classification correctness
-    // Validates: Requirements 1.1, 1.2, 1.3, 1.4, 1.5, 2.4
+    // --- Input classification correctness ---
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
@@ -634,8 +600,7 @@ bad-site.org
         }
     }
 
-    // Feature: dedup-input, Property 3: Deduplication correctness
-    // Validates: Requirements 3.1, 3.2, 10.1, 10.2, 10.3
+    // --- Deduplication correctness ---
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
@@ -643,8 +608,6 @@ bad-site.org
         /// set size equals an independently computed unique count (domains
         /// lowercased, IPs by value, CIDRs by value). When duplicates exist,
         /// the set size is strictly less than the number of candidate lines.
-        ///
-        /// **Validates: Requirements 3.1, 3.2, 10.1, 10.2, 10.3**
         #[test]
         fn prop_dedup_correctness(
             base_lines in proptest::collection::vec(arb_line_kind(), 1..30),
@@ -717,16 +680,13 @@ bad-site.org
         }
     }
 
-    // Feature: dedup-input, Property 4: Duplicate count metrics accuracy
-    // Validates: Requirements 4.3, 6.2
+    // --- Duplicate count metrics accuracy ---
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
 
         /// Verifies that `metrics.duplicate_entries_removed()` equals the
         /// number of non-blank, non-comment candidate lines minus the size
         /// of the returned `HashSet`.
-        ///
-        /// **Validates: Requirements 4.3, 6.2**
         #[test]
         fn prop_duplicate_count_metrics(
             base_lines in proptest::collection::vec(arb_line_kind(), 1..30),

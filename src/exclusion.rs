@@ -343,8 +343,6 @@ mod tests {
         ]
     }
 
-    // Feature: ip-exclusion-list, Property 2: Comment and noise resilience
-    // Validates: Requirements 2.2, 2.3, 2.4, 2.6
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -415,8 +413,6 @@ mod tests {
         )
     }
 
-    // Feature: ip-exclusion-list, Property 3: Invalid entry rejection
-    // Validates: Requirements 2.5
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -432,8 +428,7 @@ mod tests {
         }
     }
 
-    // --- Unit tests for exclusion parsing (Task 1.6) ---
-    // Validates: Requirements 2.1, 2.2, 2.3, 2.4, 2.5, 2.6
+    // --- Unit tests for exclusion parsing ---
 
     #[test]
     fn test_parse_valid_file() {
@@ -529,11 +524,6 @@ mod tests {
             .prop_map(|labels| labels.join("."))
     }
 
-    // ---------------------------------------------------------------
-    // Task 1.4 — Property 1: Entry classification
-    // Feature: exclusion-list-domain-support, Property 1: Entry classification
-    // Validates: Requirements 1.5, 2.1
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -586,11 +576,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 1.5 — Property 2: Wildcard matching
-    // Feature: exclusion-list-domain-support, Property 2: Wildcard matching
-    // Validates: Requirements 2.3, 2.4, 2.5
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -619,12 +604,6 @@ mod tests {
             );
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 1.7 — Property 8: Invalid wildcard base rejection
-    // Feature: exclusion-list-domain-support, Property 8: Invalid wildcard base rejection
-    // Validates: Requirements 2.7
-    // ---------------------------------------------------------------
 
     /// Generates strings that are NOT valid domain names.
     fn arb_invalid_domain() -> impl Strategy<Value = String> {
@@ -660,11 +639,6 @@ mod tests {
             );
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 1.8 — Unit tests for ExclusionConfig, matches_wildcard,
-    //            and classify_exclusion_entries
-    // ---------------------------------------------------------------
 
     #[test]
     fn test_exclusion_config_empty() {
@@ -871,11 +845,6 @@ mod tests {
         assert!(err.contains("wildcard"), "error should mention wildcard, got: {err}");
     }
 
-    // ---------------------------------------------------------------
-    // Task 3.3 — Unit tests for async parse_exclusion_file
-    // Validates: Requirements 1.1, 1.2, 1.3, 1.6, 5.1, 5.2
-    // ---------------------------------------------------------------
-
     /// Helper: writes `content` to a temporary file and returns its path.
     fn write_temp_exclusion_file(name: &str, content: &str) -> std::path::PathBuf {
         let path = std::env::temp_dir().join(format!("blocklist_dns_resolver_test_{name}"));
@@ -1024,10 +993,6 @@ mod tests {
         std::fs::remove_file(&path).ok();
     }
 
-    // ---------------------------------------------------------------
-    // Task 10 — Generators for CIDR property tests
-    // ---------------------------------------------------------------
-
     /// Generates a valid IPv4 CIDR network (host bits zeroed).
     fn arb_ipv4_net() -> impl Strategy<Value = ipnet::Ipv4Net> {
         (any::<u32>(), 0u8..=32).prop_map(|(bits, prefix)| {
@@ -1056,7 +1021,8 @@ mod tests {
         ]
     }
 
-    /// Generates a CIDR string with host bits intentionally set (for Property 4).
+    /// Generates a CIDR string with host bits intentionally set, for testing
+    /// that the parser rejects CIDRs whose host portion is non-zero.
     fn arb_cidr_with_host_bits() -> impl Strategy<Value = (String, IpNet)> {
         prop_oneof![
             (any::<u32>(), 1u8..=31).prop_filter_map(
@@ -1093,11 +1059,6 @@ mod tests {
         "[a-zA-Z0-9]([a-zA-Z0-9 ]{0,18}[a-zA-Z0-9])?"
     }
 
-    // ---------------------------------------------------------------
-    // Task 10.1 — Property 1: CIDR parsing correctness
-    // Feature: ip-network-mask-exclusion, Property 1: CIDR parsing correctness
-    // Validates: Requirements 1.1, 1.2
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -1114,11 +1075,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 10.2 — Property 2: Bare IP normalization
-    // Feature: ip-network-mask-exclusion, Property 2: Bare IP normalization
-    // Validates: Requirements 2.1, 2.2, 2.3, 2.4
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -1137,11 +1093,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 10.3 — Property 3: Parse fidelity — original text and comment preservation
-    // Feature: ip-network-mask-exclusion, Property 3: Parse fidelity — original text and comment preservation
-    // Validates: Requirements 2.5, 1.4, 4.3
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -1178,11 +1129,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 10.4 — Property 4: Host bits rejection with correct suggestion
-    // Feature: ip-network-mask-exclusion, Property 4: Host bits rejection with correct suggestion
-    // Validates: Requirements 1.3
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -1205,11 +1151,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 10.5 — Property 5: CIDR containment correctness
-    // Feature: ip-network-mask-exclusion, Property 5: CIDR containment correctness
-    // Validates: Requirements 3.1, 3.2, 3.3, 3.5
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -1278,11 +1219,6 @@ mod tests {
         }
     }
 
-    // ---------------------------------------------------------------
-    // Task 10.6 — Property 6: First-entry-wins ordering
-    // Feature: ip-network-mask-exclusion, Property 6: First-entry-wins ordering
-    // Validates: Requirements 3.4, 5.2, 5.3
-    // ---------------------------------------------------------------
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(100))]
         #[test]
@@ -1359,11 +1295,6 @@ mod tests {
             );
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 12.1 — Unit tests for CIDR parsing edge cases
-    // Validates: Requirements 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7
-    // ---------------------------------------------------------------
 
     #[test]
     fn test_cidr_ipv4_prefix_0() {
@@ -1470,11 +1401,6 @@ mod tests {
         assert!(matches!(&entries[2], ExclusionEntry::Domain { .. }));
         assert!(matches!(&entries[3], ExclusionEntry::Wildcard { .. }));
     }
-
-    // ---------------------------------------------------------------
-    // Task 12.2 — Unit tests for find_cidr_match
-    // Validates: Requirements 3.1, 3.2, 3.3, 3.4, 3.5
-    // ---------------------------------------------------------------
 
     #[test]
     fn test_find_cidr_match_ipv4_in_range() {
@@ -1597,11 +1523,6 @@ mod tests {
         assert!(config.find_cidr_match(ip).is_none());
     }
 
-    // ---------------------------------------------------------------
-    // Task 12.3 — Unit tests for backward compatibility
-    // Validates: Requirements 2.3, 2.4, 4.3
-    // ---------------------------------------------------------------
-
     #[test]
     fn test_backward_compat_bare_ips_only() {
         let content = "192.168.1.1\n10.0.0.1\n::1\n";
@@ -1652,11 +1573,6 @@ mod tests {
         assert!(config.wildcards.is_empty());
     }
 
-    // ---------------------------------------------------------------
-    // Task 4.2 — debug_assert! tests for matches_wildcard
-    // Validates: Requirements 3.2, 3.3
-    // ---------------------------------------------------------------
-
     /// Verifies that `matches_wildcard` panics in debug builds when
     /// the `wildcard_base` is not pre-lowercased.
     #[cfg(debug_assertions)]
@@ -1675,11 +1591,6 @@ mod tests {
         assert!(!matches_wildcard("SUB.EXAMPLE.COM", "EXAMPLE.COM"));
     }
 
-    // ---------------------------------------------------------------
-    // Task 9.2 — Unit tests for restored invalid entries
-    // Validates: Requirements 7.3
-    // ---------------------------------------------------------------
-
     #[test]
     fn test_triple_colon_rejected() {
         let result = classify_exclusion_entries(&format!("{}\n", ":::1"));
@@ -1691,12 +1602,6 @@ mod tests {
         let result = classify_exclusion_entries(&format!("{}\n", "gggg::1"));
         assert!(result.is_err(), "expected Err for 'gggg::1', got Ok({result:?})");
     }
-
-    // ---------------------------------------------------------------
-    // Task 2.2 — Property 3: CIDR overlap detection correctness
-    // Feature: ip-cidr-input, Property 3: CIDR overlap detection correctness
-    // Validates: Requirements 4.2, 4.3
-    // ---------------------------------------------------------------
 
     /// Returns true iff one network fully contains the other (the oracle
     /// for overlap between two valid, power-of-2-aligned CIDRs).
@@ -1806,11 +1711,6 @@ mod tests {
             );
         }
     }
-
-    // ---------------------------------------------------------------
-    // Task 2.3 — Unit tests for find_cidr_overlap
-    // Validates: Requirements 4.2, 4.3, 4.4
-    // ---------------------------------------------------------------
 
     /// Exclusion is a superset of the input: exclusion `10.0.0.0/8`
     /// fully contains input `10.1.0.0/16`, so overlap must be detected.
