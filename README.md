@@ -356,3 +356,85 @@ After the blocklist file is updated, configure your firewall to reload it. On
 OPNsense this can be done by calling the alias reload API endpoint from the same
 script, or by using the built-in cron integration under
 **System → Settings → Cron**.
+
+## Container
+
+The repository includes a `Dockerfile` that builds a small Alpine image with a
+static binary and an entrypoint that rebuilds the blocklist on a fixed interval.
+It runs as a non-root user and only writes to `/data`, so it also works with
+an arbitrary `--user uid:gid`.
+
+```sh
+docker build -t blocklist-dns-resolver .
+```
+
+Create a config directory with a `sources.txt` file. Each line is either an
+`http(s)` URL or a file name relative to `/config`; blank lines and `#`
+comments are ignored. An optional `exclusions.txt` in the same directory is
+passed to `--exclude`.
+
+```
+# /srv/blocklist/config/sources.txt
+https://example.com/domains.txt
+local-domains.txt
+```
+
+```sh
+docker run -d --name blocklist \
+  --user 1000:1000 \
+  -v /srv/blocklist/config:/config:ro \
+  -v /srv/blocklist/data:/data \
+  -e RESOLVE_INTERVAL=3600 \
+  -e DNS_SERVER=9.9.9.9 \
+  blocklist-dns-resolver
+```
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `RESOLVE_INTERVAL` | `7200` | Seconds between resolve runs, each of which rewrites the output |
+| `FETCH_INTERVAL` | `43200` | Seconds between downloads of the URL sources |
+| `DNS_SERVER` | `1.1.1.1` | Upstream DNS server passed to `--server` |
+| `THREADS` | `50` | Concurrent resolutions passed to `--threads` |
+| `OUTPUT_FILE` | `blocklist.txt` | Output file name inside `/data` |
+
+Domain lists usually change about once a day, while the IPs behind them can
+change at any time, so downloading and resolving run on separate schedules.
+
+**Fetching.** URL sources are downloaded at start-up and then every
+`FETCH_INTERVAL` seconds into `/data/sources/`. A download only replaces the
+cached copy when it succeeds and is not empty, so a failing source keeps its
+last good copy. When every source of a fetch succeeds, the time is written to
+`/data/last-fetch`; when one fails, it is retried at the next resolve run.
+Cached copies of URLs no longer listed in `sources.txt` are removed. Files in
+`/config` are read directly on every run and never cached.
+
+**Resolving.** Every `RESOLVE_INTERVAL` seconds the cached copies and local
+files are combined, resolved and written to `/data/$OUTPUT_FILE` atomically
+(mode 0644). The header lists each source with the time it was last fetched,
+and `# Entries: N` gives the number of active entries: lines that start with
+an IP address or network. Entries commented out because they matched the
+exclusion list are not counted.
+
+Blocklists always contain some names that no longer resolve (NXDOMAIN,
+SERVFAIL, timeouts). These are reported in one warning line per run, whatever
+the resolver's exit code, and the update is still published. The update is
+skipped, leaving the previous output untouched, only when:
+
+- the resolver fails before resolving anything, for example on an invalid
+  `DNS_SERVER` or a missing exclusion file,
+- the resolver reports an internal error,
+- the result has no active entries (`Entries` would be 0), including when
+  every IP matched the exclusion list,
+- `/data` is not writable, or
+- a URL source has never been downloaded successfully.
+
+After each successful update the time is written to `/data/last-success`.
+Progress is logged to the container output, with errors prefixed `ERROR:` and
+warnings `WARNING:`.
+
+The container health check reports unhealthy, and prints the reason, when
+`/data/last-success` is missing or older than three times `RESOLVE_INTERVAL`,
+or `/data/last-fetch` is missing or older than three times `FETCH_INTERVAL`.
+A stale `last-success` means resolve runs keep failing; a stale `last-fetch`
+means a source keeps failing to download. The first update has a 15 minute
+grace period.
