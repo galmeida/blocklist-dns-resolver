@@ -51,7 +51,7 @@ pub struct Cli {
 
     /// Upstream DNS server, bypassing the system resolver.
     /// Accepts an IP address with optional port (default port: 53).
-    /// Examples: 9.9.9.9, 9.9.9.9:53, 2620:fe::fe, [2620:fe::fe]:53
+    /// Examples: 192.0.2.53, 192.0.2.53:53, 2001:db8::53, [2001:db8::53]:53
     #[arg(long = "server", short = 's', value_name = "ADDR")]
     pub server: Option<String>,
 }
@@ -334,22 +334,23 @@ mod tests {
         assert!(result.is_err(), "-q and --log-level must conflict");
     }
 
-    /// Confirms `--server 9.9.9.9` stores the raw address
-    /// string as `Some("9.9.9.9")` with no transformation. This is the
+    /// Confirms `--server 192.0.2.53` stores the raw address
+    /// string as `Some("192.0.2.53")` with no transformation. This is the
     /// primary long-form usage path for specifying a custom DNS server.
     #[test]
     fn test_server_long_flag() {
-        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "--server", "9.9.9.9"]).unwrap();
-        assert_eq!(cli.server, Some("9.9.9.9".to_string()));
+        let cli =
+            Cli::try_parse_from(["blocklist-dns-resolver", "--server", "192.0.2.53"]).unwrap();
+        assert_eq!(cli.server, Some("192.0.2.53".to_string()));
     }
 
-    /// Confirms `-s 9.9.9.9` (short alias) stores the raw
+    /// Confirms `-s 192.0.2.53` (short alias) stores the raw
     /// address string identically to the long form. Users expect `-s` to be
     /// a convenient shorthand for `--server`.
     #[test]
     fn test_server_short_flag() {
-        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "-s", "9.9.9.9"]).unwrap();
-        assert_eq!(cli.server, Some("9.9.9.9".to_string()));
+        let cli = Cli::try_parse_from(["blocklist-dns-resolver", "-s", "192.0.2.53"]).unwrap();
+        assert_eq!(cli.server, Some("192.0.2.53".to_string()));
     }
 
     /// Confirms that omitting `--server` yields `None`,
@@ -376,17 +377,20 @@ mod tests {
             "Help should contain long flag --server"
         );
         assert!(help.contains("ADDR"), "Help should contain value name ADDR");
-        assert!(help.contains("9.9.9.9"), "Help should contain IPv4 example");
         assert!(
-            help.contains("9.9.9.9:53"),
+            help.contains("192.0.2.53"),
+            "Help should contain IPv4 example"
+        );
+        assert!(
+            help.contains("192.0.2.53:53"),
             "Help should contain IPv4-with-port example"
         );
         assert!(
-            help.contains("2620:fe::fe"),
+            help.contains("2001:db8::53"),
             "Help should contain IPv6 example"
         );
         assert!(
-            help.contains("[2620:fe::fe]:53"),
+            help.contains("[2001:db8::53]:53"),
             "Help should contain bracketed IPv6 example"
         );
         assert!(

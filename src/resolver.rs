@@ -270,10 +270,10 @@ pub fn build_resolver() -> Result<Resolver<TokioConnectionProvider>, ResolveErro
 /// before constructing the custom resolver.
 ///
 /// Accepts four formats:
-/// - Bare IPv4: `9.9.9.9` (default port 53)
-/// - IPv4 with port: `9.9.9.9:5353`
-/// - Bare IPv6: `2620:fe::fe` (default port 53)
-/// - Bracketed IPv6 with port: `[2620:fe::fe]:53`
+/// - Bare IPv4: `192.0.2.53` (default port 53)
+/// - IPv4 with port: `192.0.2.53:5353`
+/// - Bare IPv6: `2001:db8::53` (default port 53)
+/// - Bracketed IPv6 with port: `[2001:db8::53]:53`
 ///
 /// Returns an `InternalError` for malformed addresses.
 pub(crate) fn parse_dns_server_address(addr: &str) -> Result<SocketAddr, ResolveError> {
@@ -1024,7 +1024,7 @@ mod tests {
     #[test]
     fn test_bug_condition_a_succeeds_aaaa_fails_no_warning() {
         let a_result: Result<Vec<Ipv4Addr>, ResolveError> =
-            Ok(vec!["93.184.216.34".parse().unwrap()]);
+            Ok(vec!["198.51.100.1".parse().unwrap()]);
         let aaaa_result: Result<Vec<Ipv6Addr>, ResolveError> =
             Err(ResolveError::dns_server_error("example.com", "NXDOMAIN"));
 
@@ -1052,7 +1052,7 @@ mod tests {
         let a_result: Result<Vec<Ipv4Addr>, ResolveError> =
             Err(ResolveError::dns_server_error("example.com", "NXDOMAIN"));
         let aaaa_result: Result<Vec<Ipv6Addr>, ResolveError> =
-            Ok(vec!["2606:2800:220:1:248:1893:25c8:1946".parse().unwrap()]);
+            Ok(vec!["2001:db8::1".parse().unwrap()]);
 
         let warnings = evaluate_hop_warnings(
             &a_result,
@@ -1075,7 +1075,7 @@ mod tests {
     /// On UNFIXED code: FAILS because the buggy logic emits a warning for the AAAA failure.
     #[test]
     fn test_bug_condition_cname_target_a_succeeds_aaaa_fails_no_warning() {
-        let a_result: Result<Vec<Ipv4Addr>, ResolveError> = Ok(vec!["1.2.3.4".parse().unwrap()]);
+        let a_result: Result<Vec<Ipv4Addr>, ResolveError> = Ok(vec!["192.0.2.1".parse().unwrap()]);
         let aaaa_result: Result<Vec<Ipv6Addr>, ResolveError> =
             Err(ResolveError::dns_server_error("target.com", "NXDOMAIN"));
 
@@ -1390,8 +1390,8 @@ mod tests {
     /// default port, causing queries to fail against standard DNS servers.
     #[test]
     fn test_dns_server_parse_bare_ipv4() {
-        let result = parse_dns_server_address("9.9.9.9").unwrap();
-        assert_eq!(result, "9.9.9.9:53".parse::<SocketAddr>().unwrap());
+        let result = parse_dns_server_address("192.0.2.53").unwrap();
+        assert_eq!(result, "192.0.2.53:53".parse::<SocketAddr>().unwrap());
     }
 
     /// Confirms that an IPv4 address with an explicit port
@@ -1400,8 +1400,8 @@ mod tests {
     /// server configurations.
     #[test]
     fn test_dns_server_parse_ipv4_with_port() {
-        let result = parse_dns_server_address("9.9.9.9:5353").unwrap();
-        assert_eq!(result, "9.9.9.9:5353".parse::<SocketAddr>().unwrap());
+        let result = parse_dns_server_address("192.0.2.53:5353").unwrap();
+        assert_eq!(result, "192.0.2.53:5353".parse::<SocketAddr>().unwrap());
     }
 
     /// Confirms that a bare IPv6 address is parsed with default
@@ -1409,8 +1409,8 @@ mod tests {
     /// port or a parse failure.
     #[test]
     fn test_dns_server_parse_bare_ipv6() {
-        let result = parse_dns_server_address("2620:fe::fe").unwrap();
-        assert_eq!(result, "[2620:fe::fe]:53".parse::<SocketAddr>().unwrap());
+        let result = parse_dns_server_address("2001:db8::53").unwrap();
+        assert_eq!(result, "[2001:db8::53]:53".parse::<SocketAddr>().unwrap());
     }
 
     /// Confirms that a bracketed IPv6 address with explicit port
@@ -1418,8 +1418,8 @@ mod tests {
     /// rejected or the port silently overridden.
     #[test]
     fn test_dns_server_parse_bracketed_ipv6_with_port() {
-        let result = parse_dns_server_address("[2620:fe::fe]:53").unwrap();
-        assert_eq!(result, "[2620:fe::fe]:53".parse::<SocketAddr>().unwrap());
+        let result = parse_dns_server_address("[2001:db8::53]:53").unwrap();
+        assert_eq!(result, "[2001:db8::53]:53".parse::<SocketAddr>().unwrap());
     }
 
     /// Confirms that a non-IP string returns InternalError
@@ -1444,7 +1444,7 @@ mod tests {
     /// construction regressions could go undetected until runtime.
     #[test]
     fn test_dns_server_build_resolver_with_server_succeeds() {
-        let sock = parse_dns_server_address("9.9.9.9").unwrap();
+        let sock = parse_dns_server_address("192.0.2.53").unwrap();
         let _resolver = build_resolver_with_server(sock);
     }
 

@@ -104,13 +104,13 @@ mod tests {
     /// whitespace) are parsed and returned after trimming and ASCII-lowercasing.
     #[test]
     fn test_parse_simple_domains() {
-        let input = "example.com\ngoogle.com\nlocalhost\n";
+        let input = "example.com\nexample.org\nlocalhost\n";
         let m = Metrics::new();
         let result = parse_lines(input, &m);
         assert_eq!(result.len(), 3);
         let domains = domain_strings(&result);
         assert!(domains.contains(&"example.com"));
-        assert!(domains.contains(&"google.com"));
+        assert!(domains.contains(&"example.org"));
         assert!(domains.contains(&"localhost"));
     }
 
@@ -128,13 +128,13 @@ mod tests {
     /// stripped and only the trimmed domain portion is returned.
     #[test]
     fn test_parse_inline_comments_stripped() {
-        let input = "example.com # comment\ngoogle.com#no space\n";
+        let input = "example.com # comment\nexample.org#no space\n";
         let m = Metrics::new();
         let result = parse_lines(input, &m);
         assert_eq!(result.len(), 2);
         let domains = domain_strings(&result);
         assert!(domains.contains(&"example.com"));
-        assert!(domains.contains(&"google.com"));
+        assert!(domains.contains(&"example.org"));
     }
 
     /// Confirms that blank lines and whitespace-only lines are
@@ -166,7 +166,7 @@ mod tests {
         let input = "\
 # blocklist domains
 example.com
-  google.com  # search engine
+  example.org # search engine
 
 # more entries
   bad-site.org   
@@ -177,7 +177,7 @@ example.com
         assert_eq!(result.len(), 3);
         let domains = domain_strings(&result);
         assert!(domains.contains(&"example.com"));
-        assert!(domains.contains(&"google.com"));
+        assert!(domains.contains(&"example.org"));
         assert!(domains.contains(&"bad-site.org"));
     }
 

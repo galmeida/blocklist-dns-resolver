@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn test_propagate_single_matched_domain() {
         let resolve_result = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.1".parse().unwrap()],
             ipv6_addresses: vec!["::1".parse().unwrap()],
             cname_chain: Vec::new(),
             warnings: Vec::new(),
@@ -1111,7 +1111,7 @@ mod tests {
         propagate_wildcard_ips(&results, &wildcard_matched, &mut cidr_entries);
 
         assert_eq!(cidr_entries.len(), 2);
-        let v4: IpAddr = "1.2.3.4".parse().unwrap();
+        let v4: IpAddr = "192.0.2.1".parse().unwrap();
         let v6: IpAddr = "::1".parse().unwrap();
         let v4_match = cidr_entries.iter().find(|e| e.network.contains(&v4));
         assert!(v4_match.is_some());
@@ -1125,13 +1125,13 @@ mod tests {
     #[test]
     fn test_propagate_multiple_matched_domains() {
         let r1 = ResolveResult {
-            ipv4_addresses: vec!["1.1.1.1".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.1".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
         };
         let r2 = ResolveResult {
-            ipv4_addresses: vec!["2.2.2.2".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.2".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
@@ -1160,8 +1160,8 @@ mod tests {
         propagate_wildcard_ips(&results, &wildcard_matched, &mut cidr_entries);
 
         assert_eq!(cidr_entries.len(), 2);
-        let ip1: IpAddr = "1.1.1.1".parse().unwrap();
-        let ip2: IpAddr = "2.2.2.2".parse().unwrap();
+        let ip1: IpAddr = "192.0.2.1".parse().unwrap();
+        let ip2: IpAddr = "192.0.2.2".parse().unwrap();
         let m1 = cidr_entries.iter().find(|e| e.network.contains(&ip1));
         assert!(m1.is_some());
         assert_eq!(m1.unwrap().original_text, "*.blocked.com");
@@ -1194,7 +1194,7 @@ mod tests {
     #[test]
     fn test_propagate_first_entry_wins() {
         let resolve_result = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.1".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
@@ -1207,7 +1207,7 @@ mod tests {
             comment: String::new(),
         };
         wildcard_matched.insert("sub.blocked.com".to_string(), reason);
-        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let mut cidr_entries: Vec<CidrEntry> = vec![CidrEntry {
             network: IpNet::new(ip, 32).unwrap(),
             original_text: "original-reason".into(),
@@ -1231,7 +1231,7 @@ mod tests {
     /// shared IP as excluded with the wildcard pattern as reason.
     #[test]
     fn test_shared_ip_scenario_motivating_bug() {
-        let shared_ip: std::net::Ipv4Addr = "1.2.3.4".parse().unwrap();
+        let shared_ip: std::net::Ipv4Addr = "192.0.2.1".parse().unwrap();
         let resolve_result = ResolveResult {
             ipv4_addresses: vec![shared_ip],
             ipv6_addresses: Vec::new(),
@@ -1266,7 +1266,7 @@ mod tests {
         let output = formatter::format_output(&resolve_result, "other.com", &exclusions);
 
         assert_eq!(
-            output, "# 1.2.3.4 - excluded: *.blocked.com (other.com)",
+            output, "# 192.0.2.1 - excluded: *.blocked.com (other.com)",
             "non-matched domain 'other.com' should show shared IP as excluded",
         );
     }
@@ -1420,13 +1420,13 @@ mod tests {
     #[test]
     fn test_dedup_no_duplicates() {
         let r1 = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.1".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
         };
         let r2 = ResolveResult {
-            ipv4_addresses: vec!["5.6.7.8".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.2".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
@@ -1437,8 +1437,8 @@ mod tests {
         let map = dedup_resolved_ips(&results, &metrics);
         assert_eq!(map.len(), 2);
         assert_eq!(metrics.duplicate_ips_collapsed(), 0);
-        let ip1: IpAddr = "1.2.3.4".parse().unwrap();
-        let ip2: IpAddr = "5.6.7.8".parse().unwrap();
+        let ip1: IpAddr = "192.0.2.1".parse().unwrap();
+        let ip2: IpAddr = "192.0.2.2".parse().unwrap();
         assert_eq!(map[&ip1], vec!["a.com"]);
         assert_eq!(map[&ip2], vec!["b.com"]);
     }
@@ -1483,7 +1483,7 @@ mod tests {
     #[test]
     fn test_deduped_print_mixed_results_exit_code() {
         let ok_result = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.1".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
@@ -1506,13 +1506,13 @@ mod tests {
     #[test]
     fn test_deduped_print_all_success_exit_code() {
         let r1 = ResolveResult {
-            ipv4_addresses: vec!["1.2.3.4".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.1".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),
         };
         let r2 = ResolveResult {
-            ipv4_addresses: vec!["5.6.7.8".parse().unwrap()],
+            ipv4_addresses: vec!["192.0.2.2".parse().unwrap()],
             ipv6_addresses: Vec::new(),
             cname_chain: Vec::new(),
             warnings: Vec::new(),

@@ -100,7 +100,7 @@ fn test_stdin_batch_resolution() {
 
     let stdin = child.stdin.as_mut().expect("failed to open stdin");
     stdin
-        .write_all(b"example.com\ngoogle.com\n")
+        .write_all(b"example.com\nexample.org\n")
         .expect("failed to write to stdin");
     drop(child.stdin.take());
 
@@ -113,8 +113,8 @@ fn test_stdin_batch_resolution() {
         stdout
     );
     assert!(
-        stdout.contains("# google.com"),
-        "Expected stdout to contain '# google.com', got: {}",
+        stdout.contains("# example.org"),
+        "Expected stdout to contain '# example.org', got: {}",
         stdout
     );
     assert!(
@@ -142,7 +142,7 @@ fn test_stdin_with_positional_arg() {
 
     let stdin = child.stdin.as_mut().expect("failed to open stdin");
     stdin
-        .write_all(b"google.com\n")
+        .write_all(b"example.org\n")
         .expect("failed to write to stdin");
     drop(child.stdin.take());
 
@@ -155,8 +155,8 @@ fn test_stdin_with_positional_arg() {
         stdout
     );
     assert!(
-        !stdout.contains("# google.com"),
-        "Expected stdout NOT to contain '# google.com' (stdin should be ignored), got: {}",
+        !stdout.contains("# example.org"),
+        "Expected stdout NOT to contain '# example.org' (stdin should be ignored), got: {}",
         stdout
     );
 }
@@ -177,7 +177,7 @@ fn test_stdin_invalid_domain_continues() {
 
     let stdin = child.stdin.as_mut().expect("failed to open stdin");
     stdin
-        .write_all(b"example.com\nbad!domain\ngoogle.com\n")
+        .write_all(b"example.com\nbad!domain\nexample.org\n")
         .expect("failed to write to stdin");
     drop(child.stdin.take());
 
@@ -197,8 +197,8 @@ fn test_stdin_invalid_domain_continues() {
         stdout
     );
     assert!(
-        stdout.contains("# google.com"),
-        "Expected stdout to contain '# google.com' (processing should continue past invalid domain), got: {}",
+        stdout.contains("# example.org"),
+        "Expected stdout to contain '# example.org' (processing should continue past invalid domain), got: {}",
         stdout
     );
 }
@@ -253,7 +253,7 @@ fn test_concurrent_batch_all_succeed() {
 
     let stdin = child.stdin.as_mut().expect("failed to open stdin");
     stdin
-        .write_all(b"example.com\ngoogle.com\n")
+        .write_all(b"example.com\nexample.org\n")
         .expect("failed to write to stdin");
     drop(child.stdin.take());
 
@@ -266,8 +266,8 @@ fn test_concurrent_batch_all_succeed() {
         stdout
     );
     assert!(
-        stdout.contains("# google.com"),
-        "Expected stdout to contain '# google.com', got: {}",
+        stdout.contains("# example.org"),
+        "Expected stdout to contain '# example.org', got: {}",
         stdout
     );
     assert!(
@@ -391,7 +391,7 @@ fn test_stdin_parsing_preserved() {
 
     let stdin = child.stdin.as_mut().expect("failed to open stdin");
     stdin
-        .write_all(b"# this is a comment\n\nexample.com # inline comment\n   \n# another comment\ngoogle.com\n")
+        .write_all(b"# this is a comment\n\nexample.com # inline comment\n   \n# another comment\nexample.org\n")
         .expect("failed to write to stdin");
     drop(child.stdin.take());
 
@@ -404,8 +404,8 @@ fn test_stdin_parsing_preserved() {
         stdout
     );
     assert!(
-        stdout.contains("# google.com"),
-        "Expected stdout to contain '# google.com', got: {}",
+        stdout.contains("# example.org"),
+        "Expected stdout to contain '# example.org', got: {}",
         stdout
     );
     assert!(
@@ -434,12 +434,12 @@ fn test_mixed_stdin_passthrough_with_exclusions() {
     let exclusion_path = exclusion_file.path().to_str().unwrap().to_string();
 
     // Stdin input:
-    // - dns.google           → domain (will resolve)
+    // - example.net           → domain (will resolve)
     // - 203.0.113.50         → bare IP, NOT excluded
     // - 10.1.2.3             → bare IP, IS excluded (falls within 10.0.0.0/8)
     // - 192.168.0.0/16       → CIDR, NOT excluded
     // - 10.5.0.0/16          → CIDR, IS excluded (overlaps with 10.0.0.0/8)
-    let input = "dns.google\n203.0.113.50\n10.1.2.3\n192.168.0.0/16\n10.5.0.0/16\n";
+    let input = "example.net\n203.0.113.50\n10.1.2.3\n192.168.0.0/16\n10.5.0.0/16\n";
 
     let mut child = Command::new("cargo")
         .args(["run", "--quiet", "--", "--exclude", &exclusion_path])
@@ -468,8 +468,8 @@ fn test_mixed_stdin_passthrough_with_exclusions() {
 
     // Domain resolution output should be present.
     assert!(
-        stdout.contains("# dns.google"),
-        "Expected stdout to contain '# dns.google' (resolved domain), got:\n{stdout}",
+        stdout.contains("# example.net"),
+        "Expected stdout to contain '# example.net' (resolved domain), got:\n{stdout}",
     );
 
     // Non-excluded bare IP: normal passthrough format (padded to 39 chars + " # " + ip).

@@ -74,9 +74,9 @@ mod tests {
     /// to_text/from_text with a concrete example. Catches basic serialization bugs.
     #[test]
     fn test_a_record_round_trip() {
-        let record = DnsRecord::A(Ipv4Addr::new(93, 184, 216, 34));
+        let record = DnsRecord::A(Ipv4Addr::new(198, 51, 100, 1));
         let text = record.to_text();
-        assert_eq!(text, "93.184.216.34");
+        assert_eq!(text, "198.51.100.1");
         let parsed = DnsRecord::from_text("A", &text).unwrap();
         assert_eq!(parsed, record);
     }
@@ -85,9 +85,7 @@ mod tests {
     /// to_text/from_text with a concrete example. Catches IPv6 serialization bugs.
     #[test]
     fn test_aaaa_record_round_trip() {
-        let record = DnsRecord::Aaaa(Ipv6Addr::new(
-            0x2606, 0x2800, 0x220, 1, 0x248, 0x1893, 0x25c8, 0x1946,
-        ));
+        let record = DnsRecord::Aaaa(Ipv6Addr::new(0x2001, 0xdb8, 1, 2, 3, 4, 5, 6));
         let text = record.to_text();
         let parsed = DnsRecord::from_text("AAAA", &text).unwrap();
         assert_eq!(parsed, record);

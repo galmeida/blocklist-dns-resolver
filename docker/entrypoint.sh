@@ -5,7 +5,7 @@ set -u
 
 RESOLVE_INTERVAL="${RESOLVE_INTERVAL:-7200}"
 FETCH_INTERVAL="${FETCH_INTERVAL:-43200}"
-DNS_SERVER="${DNS_SERVER:-1.1.1.1}"
+DNS_SERVER="${DNS_SERVER:-}" # empty: use the system resolver
 THREADS="${THREADS:-50}"
 OUTPUT_FILE="${OUTPUT_FILE:-blocklist.txt}"
 
@@ -259,7 +259,10 @@ collect_domains() {
 # resolver did not get to resolve anything (no summary on stderr) or reports
 # an internal error.
 resolve() {
-	set -- --server "$DNS_SERVER" --threads "$THREADS"
+	set -- --threads "$THREADS"
+	if [ -n "$DNS_SERVER" ]; then
+		set -- "$@" --server "$DNS_SERVER"
+	fi
 	if [ -f "$EXCLUDE_FILE" ]; then
 		set -- "$@" --exclude "$EXCLUDE_FILE"
 	fi
@@ -323,7 +326,7 @@ publish() {
 		echo "# Generated: $(timestamp)"
 		cat "$workdir/header"
 		[ -f "$EXCLUDE_FILE" ] && echo "# Exclusions: $EXCLUDE_FILE"
-		echo "# DNS server: $DNS_SERVER"
+		echo "# DNS server: ${DNS_SERVER:-system resolver}"
 		echo "# Domains: $domain_count"
 		echo "# Entries: $ip_count"
 		echo "########"
@@ -361,7 +364,7 @@ check_positive RESOLVE_INTERVAL "$RESOLVE_INTERVAL"
 check_positive FETCH_INTERVAL "$FETCH_INTERVAL"
 check_positive THREADS "$THREADS"
 
-log "starting: resolve interval ${RESOLVE_INTERVAL}s, fetch interval ${FETCH_INTERVAL}s, server $DNS_SERVER, output $OUTPUT"
+log "starting: resolve interval ${RESOLVE_INTERVAL}s, fetch interval ${FETCH_INTERVAL}s, server ${DNS_SERVER:-system resolver}, output $OUTPUT"
 while :; do
 	if ! run_once; then
 		error "update skipped; previous output left untouched"

@@ -696,8 +696,8 @@ mod tests {
     fn test_exclusion_config_is_empty_false() {
         let mut cfg = ExclusionConfig::empty();
         cfg.cidr_entries.push(CidrEntry {
-            network: IpNet::new("1.2.3.4".parse::<IpAddr>().unwrap(), 32).unwrap(),
-            original_text: "1.2.3.4".into(),
+            network: IpNet::new("192.0.2.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
+            original_text: "192.0.2.1".into(),
             comment: String::new(),
         });
         assert!(!cfg.is_empty());
@@ -1554,7 +1554,7 @@ mod tests {
             }],
             wildcards: Vec::new(),
         };
-        let ip: IpAddr = "11.0.0.1".parse().unwrap();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
         assert!(config.find_cidr_match(ip).is_none());
     }
 
@@ -1582,7 +1582,7 @@ mod tests {
             }],
             wildcards: Vec::new(),
         };
-        let ip: IpAddr = "2001:db9::1".parse().unwrap();
+        let ip: IpAddr = "fd00::1".parse().unwrap();
         assert!(config.find_cidr_match(ip).is_none());
     }
 
@@ -1647,7 +1647,7 @@ mod tests {
             }],
             wildcards: Vec::new(),
         };
-        let ip: IpAddr = "8.8.8.8".parse().unwrap();
+        let ip: IpAddr = "203.0.113.8".parse().unwrap();
         assert!(config.find_cidr_match(ip).is_none());
     }
 
@@ -1695,7 +1695,7 @@ mod tests {
     #[test]
     fn test_empty_config_no_matches() {
         let config = ExclusionConfig::empty();
-        let ip: IpAddr = "1.2.3.4".parse().unwrap();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
         assert!(config.find_cidr_match(ip).is_none());
         assert!(config.is_empty());
         assert!(config.wildcards.is_empty());

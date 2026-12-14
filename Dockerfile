@@ -19,7 +19,6 @@ COPY --chmod=0755 docker/healthcheck.sh /usr/local/bin/healthcheck
 
 ENV RESOLVE_INTERVAL=7200 \
     FETCH_INTERVAL=43200 \
-    DNS_SERVER=1.1.1.1 \
     THREADS=50 \
     OUTPUT_FILE=blocklist.txt
 
