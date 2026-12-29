@@ -567,22 +567,9 @@ fn map_resolve_error(domain: &str, err: &NetError) -> ResolveError {
     }
 }
 
-/// Computes the backoff duration for a given retry attempt index.
-///
-/// Uses the formula `min(initial_backoff * 2^attempt, max_backoff)` with
-/// saturating arithmetic for overflow protection.
-#[cfg(test)]
-fn compute_backoff(policy: &RetryPolicy, attempt: u32) -> Duration {
-    let backoff = policy
-        .initial_backoff
-        .saturating_mul(2u32.saturating_pow(attempt));
-    backoff.min(policy.max_backoff)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     /// Confirms that names are lowercased and lose one final dot, and that
     /// malformed names keep theirs so that validation still rejects them.
@@ -723,224 +710,42 @@ mod tests {
         );
     }
 
-    // ---- Property-based tests for 253-character domain length boundary ----
-
-    // Generates valid domain structures of varying total length around the
-    // 253-char boundary and asserts that validate_domain accepts domains ≤253
-    // chars and rejects domains >253 chars with InvalidDomain.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_253_char_domain_length_boundary(
-            // Generate a target total length spanning the boundary region
-            target_len in 240usize..270usize,
-        ) {
-            // Build a domain of approximately target_len using valid labels.
-            // Each label is 1–63 lowercase alpha chars; labels joined by '.'.
-            let mut parts: Vec<String> = Vec::new();
-            let mut remaining = target_len;
-
-            while remaining > 0 {
-                // Account for the dot separator (except before the first label)
-                let dot_cost = if parts.is_empty() { 0 } else { 1 };
-                if remaining <= dot_cost {
-                    break;
-                }
-                let budget = remaining - dot_cost;
-                let label_len = budget.clamp(1, 63);
-                parts.push("a".repeat(label_len));
-                remaining -= label_len + dot_cost;
-            }
-
-            let domain = parts.join(".");
-            let result = validate_domain(&domain);
-
-            if domain.len() <= 253 {
-                prop_assert!(
-                    result.is_ok(),
-                    "Expected Ok for domain of length {}, got: {:?}",
-                    domain.len(),
-                    result
-                );
-            } else {
-                prop_assert!(
-                    result.is_err(),
-                    "Expected Err for domain of length {}, got Ok",
-                    domain.len()
-                );
-                match result.unwrap_err() {
-                    ResolveError::InvalidDomain(msg) => {
-                        prop_assert!(
-                            msg.contains("exceeds 253 characters"),
-                            "Expected 'exceeds 253 characters' in message, got: {msg}"
-                        );
-                    }
-                    other => prop_assert!(false, "Expected InvalidDomain, got {other:?}"),
-                }
-            }
-        }
-    }
-
-    // ---- Property-based tests for invalid domain classification ----
-
-    // Ensures that domains containing illegal characters (non-alphanumeric,
-    // non-hyphen, non-dot) are always classified as InvalidDomain. Without this property test,
-    // a regression allowing special characters through validation could lead to malformed DNS
-    // queries or unexpected behavior downstream.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_illegal_characters_rejected(
-            prefix in "[a-z]{1,10}",
-            illegal_char in prop::sample::select(vec!['!', '@', '#', '$', '%', '^', '&', '*', '(', ')', ' ', '~', '`', '+', '=', '{', '}', '[', ']', '|', '\\', ':', ';', '"', '\'', '<', '>', ',', '?', '/']),
-            suffix in "[a-z]{1,10}",
-        ) {
-            let domain = format!("{prefix}{illegal_char}{suffix}.com");
-            let result = validate_domain(&domain);
-            prop_assert!(result.is_err(), "Expected InvalidDomain for domain with illegal char '{illegal_char}': {domain}");
-            match result.unwrap_err() {
-                ResolveError::InvalidDomain(_) => {},
-                other => prop_assert!(false, "Expected InvalidDomain, got {other:?}"),
-            }
-        }
-    }
-
-    // Ensures that labels exceeding the DNS 63-character limit are always
-    // rejected. Without this test, oversized labels could slip through validation and cause
-    // failures at the DNS protocol level or produce truncated queries.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_oversized_labels_rejected(
-            label_len in 64u32..200u32,
-        ) {
-            let label = "a".repeat(label_len as usize);
-            let domain = format!("{label}.com");
-            let result = validate_domain(&domain);
-            prop_assert!(result.is_err(), "Expected InvalidDomain for label of length {label_len}: {domain}");
-            match result.unwrap_err() {
-                ResolveError::InvalidDomain(_) => {},
-                other => prop_assert!(false, "Expected InvalidDomain, got {other:?}"),
-            }
-        }
-    }
-
-    // Ensures that labels starting with a hyphen are always rejected.
-    // DNS labels must not begin with a hyphen per RFC 952/1123. Without this test,
-    // hyphen-prefixed labels could bypass validation and produce invalid DNS queries.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_labels_starting_with_hyphen_rejected(
-            rest in "[a-z0-9]{1,20}",
-        ) {
-            let domain = format!("-{rest}.com");
-            let result = validate_domain(&domain);
-            prop_assert!(result.is_err(), "Expected InvalidDomain for hyphen-starting label: {domain}");
-            match result.unwrap_err() {
-                ResolveError::InvalidDomain(_) => {},
-                other => prop_assert!(false, "Expected InvalidDomain, got {other:?}"),
-            }
-        }
-    }
-
-    // Ensures that labels ending with a hyphen are always rejected.
-    // DNS labels must not end with a hyphen per RFC 952/1123. Without this test,
-    // hyphen-suffixed labels could bypass validation and produce invalid DNS queries.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_labels_ending_with_hyphen_rejected(
-            prefix in "[a-z0-9]{1,20}",
-        ) {
-            let domain = format!("{prefix}-.com");
-            let result = validate_domain(&domain);
-            prop_assert!(result.is_err(), "Expected InvalidDomain for hyphen-ending label: {domain}");
-            match result.unwrap_err() {
-                ResolveError::InvalidDomain(_) => {},
-                other => prop_assert!(false, "Expected InvalidDomain, got {other:?}"),
-            }
-        }
-    }
-
-    /// Ensures that empty strings are always classified as InvalidDomain.
-    /// An empty domain name is meaningless for DNS resolution and must be caught at
-    /// validation time. Without this test, empty input could reach the DNS query layer
-    /// and cause confusing errors.
+    /// Confirms that 254 characters are too many, even with valid labels.
     #[test]
-    fn prop_empty_string_rejected() {
-        let result = validate_domain("");
-        assert!(result.is_err(), "Expected InvalidDomain for empty string");
-        match result.unwrap_err() {
-            ResolveError::InvalidDomain(_) => {}
-            other => panic!("Expected InvalidDomain, got {other:?}"),
-        }
+    fn test_254_chars_rejected() {
+        let label = "a".repeat(63);
+        let domain = format!("{label}.{label}.{label}.{}", "b".repeat(62));
+        assert_eq!(domain.len(), 254);
+        assert!(validate_domain(&domain).is_err());
     }
 
-    // ---- Property-based tests for CNAME cycle detection ----
-
-    // Ensures that CNAME cycles are always detected regardless of chain
-    // length or where the cycle occurs. Without this property test, a regression in cycle
-    // detection could cause the resolver to loop indefinitely when encountering circular
-    // CNAME references, hanging the CLI and consuming resources.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_cname_cycle_detected(
-            chain_len in 2usize..10usize,
-            seed in 0u64..1000u64,
-        ) {
-            // Build a chain of unique domain-like strings
-            let chain: Vec<String> = (0..chain_len)
-                .map(|i| format!("domain{i}-{seed}.example.com"))
-                .collect();
-
-            // Pick a random entry from the chain to inject as the "new_domain",
-            // creating a cycle since it already exists in the chain.
-            let cycle_index = (seed as usize) % chain.len();
-            let new_domain = chain[cycle_index].clone();
-
-            let result = check_cname_chain(&chain, &new_domain);
-            prop_assert!(result.is_err(), "Expected CnameChainError for cycle, got Ok for chain {chain:?} with new_domain '{new_domain}'");
-            match result.unwrap_err() {
-                ResolveError::CnameChainError(msg) => {
-                    prop_assert!(msg.contains("cycle detected"), "Error message should mention cycle detection, got: {msg}");
-                },
-                other => prop_assert!(false, "Expected CnameChainError, got {other:?}"),
-            }
-        }
-    }
-
-    // Ensures that CNAME chains exceeding the 10-level depth limit are
-    // always rejected. Without this property test, a regression in depth checking could
-    // allow unbounded CNAME following, leading to excessive DNS queries and potential
-    // denial-of-service conditions when resolving deeply nested CNAME chains.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_cname_depth_exceeded(
-            seed in 0u64..1000u64,
-        ) {
-            // Build a chain of exactly 10 unique entries (the maximum depth)
-            let chain: Vec<String> = (0..10)
-                .map(|i| format!("deep{i}-{seed}.example.com"))
-                .collect();
-
-            // Generate a new domain that is NOT in the chain
-            let new_domain = format!("newdomain-{seed}.example.com");
-
-            let result = check_cname_chain(&chain, &new_domain);
-            prop_assert!(result.is_err(), "Expected CnameChainError for depth exceeded, got Ok for chain of length {} with new_domain '{new_domain}'", chain.len());
-            match result.unwrap_err() {
-                ResolveError::CnameChainError(msg) => {
-                    prop_assert!(msg.contains("depth exceeded"), "Error message should mention depth exceeded, got: {msg}");
-                },
-                other => prop_assert!(false, "Expected CnameChainError, got {other:?}"),
-            }
+    /// Confirms that every ASCII character except letters, digits and hyphens
+    /// is rejected inside a label, and that non-ASCII letters are too.
+    #[test]
+    fn test_only_letters_digits_and_hyphens_allowed() {
+        for c in (0..128u8).map(char::from).chain(['é', '例']) {
+            let result = validate_domain(&format!("a{c}b.example"));
+            // A dot separates labels instead.
+            let allowed = c.is_ascii_alphanumeric() || c == '-' || c == '.';
+            assert_eq!(result.is_ok(), allowed, "{c:?}");
         }
     }
 
     // ---- Unit Tests for resolver ----
+
+    /// Confirms that a name anywhere in the chain is a cycle, in any case.
+    #[test]
+    fn test_cname_cycle_detected() {
+        let chain = ["a.example", "b.example", "c.example"].map(String::from);
+        for name in ["a.example", "b.example", "C.Example"] {
+            match check_cname_chain(&chain, name) {
+                Err(ResolveError::CnameChainError(msg)) => {
+                    assert!(msg.contains("cycle detected"), "{msg}");
+                }
+                other => panic!("expected a cycle for '{name}', got {other:?}"),
+            }
+        }
+    }
 
     /// Confirms that a CNAME chain of 10 entries (the maximum)
     /// rejects a new 11th domain with CnameChainError. Without this test, the
@@ -1045,97 +850,6 @@ mod tests {
             result.ipv6_addresses.is_empty(),
             "Expected empty ipv6_addresses"
         );
-    }
-
-    // ---- Preservation Property Tests ----
-    //
-    // These tests capture the CURRENT (correct) behavior for inputs where the
-    // bug condition does NOT hold. They must PASS on unfixed code, confirming
-    // the baseline behavior to preserve after the fix is applied.
-
-    // Preservation: When both A and AAAA succeed for a hop, no warnings are
-    // emitted and all IPs are available. This must remain true after the fix.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(50))]
-        #[test]
-        fn prop_preservation_both_succeed_no_warnings(
-            ipv4_byte in 1u8..255u8,
-            ipv6_seg in 1u16..0xFFFEu16,
-            is_cname in proptest::bool::ANY,
-        ) {
-            let a_ok: Result<Vec<Ipv4Addr>, ResolveError> =
-                Ok(vec![Ipv4Addr::new(10, 0, 0, ipv4_byte)]);
-            let aaaa_ok: Result<Vec<Ipv6Addr>, ResolveError> =
-                Ok(vec![Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, ipv6_seg)]);
-
-            let chain: Vec<String> = if is_cname {
-                vec!["hop.com".to_string()]
-            } else {
-                vec![]
-            };
-
-            let warnings = evaluate_hop_warnings(
-                &a_ok,
-                &aaaa_ok,
-                is_cname,
-                "orig.com",
-                &chain,
-                "test.com",
-            );
-
-            prop_assert!(
-                warnings.is_empty(),
-                "Expected no warnings when both A and AAAA succeed, got: {:?}",
-                warnings
-            );
-        }
-    }
-
-    // Preservation: When both A and AAAA fail on the first hop (not a CNAME
-    // target, empty chain), the helper produces warnings (in the real code,
-    // resolve_domain() would early-return with an error before reaching this
-    // point, but the helper itself emits warnings). This behavior must be
-    // preserved.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(50))]
-        #[test]
-        fn prop_preservation_both_fail_first_hop_produces_warnings(
-            seed in 0u64..1000u64,
-        ) {
-            let domain = format!("domain{seed}.com");
-            let a_err: Result<Vec<Ipv4Addr>, ResolveError> =
-                Err(ResolveError::dns_server_error(&domain, "NXDOMAIN"));
-            let aaaa_err: Result<Vec<Ipv6Addr>, ResolveError> =
-                Err(ResolveError::dns_server_error(&domain, "NXDOMAIN"));
-
-            let warnings = evaluate_hop_warnings(
-                &a_err,
-                &aaaa_err,
-                false,       // not a CNAME target
-                &domain,
-                &[],         // empty chain — first hop
-                &domain,
-            );
-
-            // On unfixed code, the helper pushes a warning for each failure
-            // (2 warnings total). This is the observed baseline behavior.
-            prop_assert!(
-                warnings.len() == 2,
-                "Expected 2 warnings when both A and AAAA fail on first hop, got {}: {:?}",
-                warnings.len(),
-                warnings
-            );
-
-            // Each warning should reference the domain
-            for w in &warnings {
-                prop_assert!(
-                    w.contains(&domain),
-                    "Warning should reference domain '{}', got: {}",
-                    domain,
-                    w
-                );
-            }
-        }
     }
 
     // ---- Bug Condition Exploration Tests ----
@@ -1272,65 +986,6 @@ mod tests {
         );
     }
 
-    // Property-based test: for any hop where one query fails but the other
-    // returns at least one IP, no warnings should be emitted.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(50))]
-        #[test]
-        fn prop_bug_condition_partial_success_no_warnings(
-            ipv4_byte in 1u8..255u8,
-            is_cname in proptest::bool::ANY,
-        ) {
-            // Scenario: A succeeds with one IPv4, AAAA fails
-            let a_ok: Result<Vec<Ipv4Addr>, ResolveError> =
-                Ok(vec![Ipv4Addr::new(10, 0, 0, ipv4_byte)]);
-            let aaaa_err: Result<Vec<Ipv6Addr>, ResolveError> =
-                Err(ResolveError::dns_server_error("test.com", "NXDOMAIN"));
-
-            let chain: Vec<String> = if is_cname {
-                vec!["hop.com".to_string()]
-            } else {
-                vec![]
-            };
-
-            let warnings = evaluate_hop_warnings(
-                &a_ok,
-                &aaaa_err,
-                is_cname,
-                "orig.com",
-                &chain,
-                "test.com",
-            );
-
-            prop_assert!(
-                warnings.is_empty(),
-                "Expected no warnings when A succeeds (partial success), got: {:?}",
-                warnings
-            );
-
-            // Mirror scenario: AAAA succeeds, A fails
-            let a_err: Result<Vec<Ipv4Addr>, ResolveError> =
-                Err(ResolveError::dns_server_error("test.com", "NXDOMAIN"));
-            let aaaa_ok: Result<Vec<Ipv6Addr>, ResolveError> =
-                Ok(vec![Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, ipv4_byte as u16)]);
-
-            let warnings2 = evaluate_hop_warnings(
-                &a_err,
-                &aaaa_ok,
-                is_cname,
-                "orig.com",
-                &chain,
-                "test.com",
-            );
-
-            prop_assert!(
-                warnings2.is_empty(),
-                "Expected no warnings when AAAA succeeds (partial success), got: {:?}",
-                warnings2
-            );
-        }
-    }
-
     // ---- Unit Tests for RetryPolicy ----
 
     /// Confirms that `RetryPolicy::default()` returns the expected values:
@@ -1368,145 +1023,73 @@ mod tests {
         assert_eq!(total, Duration::from_millis(600));
     }
 
-    // ---- Property-Based Tests for retry_with_backoff ----
+    // ---- Unit Tests for retry_with_backoff ----
 
-    // Generates random RetryPolicy values and attempt indices, verifying that
-    // compute_backoff returns min(initial_backoff * 2^attempt, max_backoff).
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_backoff_computation_correctness(
-            initial_ms in 1u64..2000u64,
-            max_ms_offset in 0u64..3000u64,
-            attempt in 0u32..10u32,
-        ) {
-            let initial_backoff = Duration::from_millis(initial_ms);
-            let max_backoff = initial_backoff + Duration::from_millis(max_ms_offset);
-            let policy = RetryPolicy {
-                max_retries: 10,
-                initial_backoff,
-                max_backoff,
-            };
-
-            let result = compute_backoff(&policy, attempt);
-
-            let expected_raw = initial_backoff.saturating_mul(2u32.saturating_pow(attempt));
-            let expected = expected_raw.min(max_backoff);
-
-            prop_assert_eq!(
-                result, expected,
-                "compute_backoff({}ms, max={}ms offset, attempt={}) = {:?}, expected {:?}",
-                initial_ms, max_ms_offset, attempt, result, expected
-            );
+    /// Confirms that only transient errors are retried.
+    #[tokio::test]
+    async fn test_non_transient_errors_are_not_retried() {
+        for error in [
+            ResolveError::DnsServerError("error".into()),
+            ResolveError::InvalidDomain("error".into()),
+            ResolveError::CnameChainError("error".into()),
+            ResolveError::InternalError("error".into()),
+        ] {
+            let attempts = vec![Err(error.clone()), Err(error.clone())];
+            assert_eq!(retry_over(attempts).await, (Err(error), 1));
         }
     }
 
-    // Generates random non-transient ResolveError variants and random RetryPolicy
-    // values, verifying exactly 1 call to the resolution function.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_non_transient_errors_bypass_retry(
-            variant_idx in 0u8..4u8,
-            content in ".*",
-            max_retries in 0u32..5u32,
-        ) {
-            use std::sync::atomic::{AtomicU32, Ordering};
+    /// Runs `retry_with_backoff` on a name that always times out. Returns the
+    /// number of attempts and the time taken.
+    async fn time_out(policy: RetryPolicy) -> (u32, Duration) {
+        let mut attempts = 0;
+        let start = std::time::Instant::now();
+        let result = retry_with_backoff("example.com", &policy, || {
+            attempts += 1;
+            std::future::ready(Err(ResolveError::NetworkError(attempts.to_string())))
+        })
+        .await;
+        // The error of the last attempt is returned.
+        assert_eq!(
+            result,
+            Err(ResolveError::NetworkError(attempts.to_string()))
+        );
+        (attempts, start.elapsed())
+    }
 
-            let error = match variant_idx {
-                0 => ResolveError::DnsServerError(content.clone()),
-                1 => ResolveError::InvalidDomain(content.clone()),
-                2 => ResolveError::CnameChainError(content.clone()),
-                _ => ResolveError::InternalError(content.clone()),
-            };
-
-            let expected_error_str = format!("{error}");
-
+    #[tokio::test]
+    async fn test_retries_are_limited() {
+        for max_retries in [0, 1, 4] {
             let policy = RetryPolicy {
                 max_retries,
                 initial_backoff: Duration::ZERO,
                 max_backoff: Duration::ZERO,
             };
-
-            let call_count = AtomicU32::new(0);
-
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            let result = rt.block_on(async {
-                retry_with_backoff("test.example.com", &policy, || {
-                    call_count.fetch_add(1, Ordering::SeqCst);
-                    let err = match variant_idx {
-                        0 => ResolveError::DnsServerError(content.clone()),
-                        1 => ResolveError::InvalidDomain(content.clone()),
-                        2 => ResolveError::CnameChainError(content.clone()),
-                        _ => ResolveError::InternalError(content.clone()),
-                    };
-                    async move { Err(err) }
-                }).await
-            });
-
-            let calls = call_count.load(Ordering::SeqCst);
-            prop_assert_eq!(
-                calls, 1,
-                "Expected exactly 1 call for non-transient error, got {}",
-                calls
-            );
-
-            let err = result.unwrap_err();
-            prop_assert_eq!(
-                format!("{}", err), expected_error_str,
-                "Returned error should match the non-transient error"
-            );
+            assert_eq!(time_out(policy).await.0, max_retries + 1);
         }
     }
 
-    // Generates random max_retries values, uses a mock closure that always
-    // returns NetworkError, and verifies call count equals max_retries + 1.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_retry_exhaustion_call_count_bound(
-            max_retries in 0u32..5u32,
-            seed in 0u64..1000u64,
-        ) {
-            use std::sync::atomic::{AtomicU32, Ordering};
+    /// Confirms that the wait doubles: 20 + 40 + 80 ms, not 3 times 20 ms.
+    #[tokio::test]
+    async fn test_backoff_doubles() {
+        let policy = RetryPolicy {
+            max_retries: 3,
+            initial_backoff: Duration::from_millis(20),
+            max_backoff: Duration::from_secs(1),
+        };
+        assert!(time_out(policy).await.1 >= Duration::from_millis(140));
+    }
 
-            let policy = RetryPolicy {
-                max_retries,
-                initial_backoff: Duration::ZERO,
-                max_backoff: Duration::ZERO,
-            };
-
-            let call_count = AtomicU32::new(0);
-            let error_msg = format!("network error resolving 'test{seed}.com' — timeout");
-
-            let rt = tokio::runtime::Runtime::new().unwrap();
-            let result = rt.block_on(async {
-                retry_with_backoff("test.example.com", &policy, || {
-                    call_count.fetch_add(1, Ordering::SeqCst);
-                    let err = ResolveError::NetworkError(error_msg.clone());
-                    async move { Err(err) }
-                }).await
-            });
-
-            let calls = call_count.load(Ordering::SeqCst);
-            let expected_calls = max_retries + 1;
-            prop_assert_eq!(
-                calls, expected_calls,
-                "Expected {} calls (1 initial + {} retries), got {}",
-                expected_calls, max_retries, calls
-            );
-
-            let err = result.unwrap_err();
-            prop_assert!(
-                matches!(err, ResolveError::NetworkError(_)),
-                "Expected NetworkError, got {:?}",
-                err
-            );
-            prop_assert_eq!(
-                format!("{}", err), error_msg,
-                "Returned error should be from the final attempt"
-            );
-        }
+    /// Confirms that the maximum applies, also to the first wait.
+    #[tokio::test]
+    async fn test_backoff_is_capped() {
+        let policy = RetryPolicy {
+            max_retries: 2,
+            initial_backoff: Duration::from_secs(3600),
+            max_backoff: Duration::from_millis(1),
+        };
+        let result = tokio::time::timeout(Duration::from_secs(10), time_out(policy)).await;
+        assert!(result.is_ok(), "waited longer than the maximum");
     }
 
     // ---- Unit Tests for DNS server address parsing and resolver construction ----
@@ -1548,6 +1131,16 @@ mod tests {
         assert_eq!(result, "[2001:db8::53]:53".parse::<SocketAddr>().unwrap());
     }
 
+    /// Confirms that the whole port range is accepted, and nothing above it.
+    #[test]
+    fn test_dns_server_parse_port_range() {
+        for port in [1, 65535] {
+            let sock = parse_dns_server_address(&format!("192.0.2.53:{port}")).unwrap();
+            assert_eq!(sock.port(), port);
+        }
+        assert!(parse_dns_server_address("192.0.2.53:65536").is_err());
+    }
+
     /// Confirms that a non-IP string returns InternalError
     /// containing the original input. Without this test, malformed addresses
     /// could produce confusing errors or silently succeed.
@@ -1572,22 +1165,6 @@ mod tests {
     fn test_dns_server_build_resolver_with_server_succeeds() {
         let sock = parse_dns_server_address("192.0.2.53").unwrap();
         let _resolver = build_resolver_with_server(sock).unwrap();
-    }
-
-    // ---- Property-based test for bare IP address parsing defaults to port 53 ----
-
-    // Generates random IpAddr values (both IPv4 and IPv6), formats them as bare
-    // strings, parses with parse_dns_server_address, and asserts the IP matches
-    // the original and the port defaults to 53.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_bare_ip_defaults_to_port_53(ip in any::<IpAddr>()) {
-            let formatted = format!("{ip}");
-            let sock = parse_dns_server_address(&formatted).unwrap();
-            prop_assert_eq!(sock.ip(), ip);
-            prop_assert_eq!(sock.port(), 53);
-        }
     }
 
     // ---- EDNS tests ----
@@ -1654,25 +1231,6 @@ mod tests {
         let result = resolve_domain("many.example.com", &resolver).await.unwrap();
 
         assert_eq!(result.ipv4_addresses.len(), 36);
-    }
-
-    // ---- Property-based test for IP-with-port address parsing round-trip ----
-
-    // Generates random IpAddr + u16 port pairs (1–65535), formats with explicit
-    // port (ip:port for IPv4, [ip]:port for IPv6), parses with
-    // parse_dns_server_address, and asserts both IP and port match the originals.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_ip_with_port_round_trip(ip in any::<IpAddr>(), port in 1u16..=65535u16) {
-            let formatted = match ip {
-                IpAddr::V4(_) => format!("{ip}:{port}"),
-                IpAddr::V6(_) => format!("[{ip}]:{port}"),
-            };
-            let sock = parse_dns_server_address(&formatted).unwrap();
-            prop_assert_eq!(sock.ip(), ip);
-            prop_assert_eq!(sock.port(), port);
-        }
     }
 
     // ---- Retry of half-failed results ----

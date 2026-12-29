@@ -68,7 +68,6 @@ pub fn parse_args() -> Cli {
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
-    use proptest::prelude::*;
 
     use super::*;
 
@@ -408,28 +407,13 @@ mod tests {
         );
     }
 
-    // For any non-empty string passed via `--server`, `Cli.server` equals
-    // `Some` of that exact string with no transformation.
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_cli_raw_string_preservation(input in ".+") {
-            let result = Cli::try_parse_from([
-                "blocklist-dns-resolver",
-                &format!("--server={input}"),
-            ]);
-            match result {
-                Ok(cli) => prop_assert_eq!(cli.server, Some(input)),
-                Err(e) => {
-                    let kind = e.kind();
-                    prop_assert!(
-                        kind == clap::error::ErrorKind::InvalidValue
-                            || kind == clap::error::ErrorKind::UnknownArgument
-                            || kind == clap::error::ErrorKind::InvalidSubcommand,
-                        "unexpected clap error kind {kind:?}: {e}"
-                    );
-                }
-            }
+    /// The address is parsed later, so the option keeps the text as given.
+    #[test]
+    fn test_server_keeps_text_as_given() {
+        for text in ["[2001:db8::53]:5353", " not an address ", "a=b"] {
+            let args = ["blocklist-dns-resolver", &format!("--server={text}")];
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(cli.server.as_deref(), Some(text));
         }
     }
 }

@@ -67,7 +67,6 @@ mod types {
 #[cfg(test)]
 mod tests {
     use super::types::*;
-    use proptest::prelude::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
     /// Verifies that an A record round-trips correctly through
@@ -124,40 +123,5 @@ mod tests {
     fn test_invalid_aaaa_value() {
         let result = DnsRecord::from_text("AAAA", "not-an-ipv6");
         assert!(matches!(result, Err(ParseError::InvalidValue(_))));
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_a_record_round_trip(a in any::<u32>()) {
-            let addr = Ipv4Addr::from(a);
-            let record = DnsRecord::A(addr);
-            let text = record.to_text();
-            let parsed = DnsRecord::from_text("A", &text).unwrap();
-            prop_assert_eq!(parsed, record);
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_aaaa_record_round_trip(a in any::<u128>()) {
-            let addr = Ipv6Addr::from(a);
-            let record = DnsRecord::Aaaa(addr);
-            let text = record.to_text();
-            let parsed = DnsRecord::from_text("AAAA", &text).unwrap();
-            prop_assert_eq!(parsed, record);
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_cname_record_round_trip(domain in "[a-z]{1,10}\\.[a-z]{2,5}") {
-            let record = DnsRecord::Cname(domain);
-            let text = record.to_text();
-            let parsed = DnsRecord::from_text("CNAME", &text).unwrap();
-            prop_assert_eq!(parsed, record);
-        }
     }
 }

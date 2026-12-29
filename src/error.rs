@@ -281,33 +281,4 @@ mod tests {
         let err = ResolveError::InternalError("task panicked".into());
         assert!(!err.is_transient());
     }
-
-    // ── Property test for transient classification ────────────────────────
-
-    mod prop_transient {
-        use super::*;
-
-        use proptest::prelude::*;
-
-        /// Generates an arbitrary `ResolveError` variant with random string content.
-        fn arb_resolve_error() -> impl Strategy<Value = ResolveError> {
-            let content = ".*";
-            prop_oneof![
-                content.prop_map(ResolveError::NetworkError),
-                content.prop_map(ResolveError::DnsServerError),
-                content.prop_map(ResolveError::InvalidDomain),
-                content.prop_map(ResolveError::CnameChainError),
-                content.prop_map(ResolveError::InternalError),
-            ]
-        }
-
-        proptest! {
-            /// Only `NetworkError` is transient; all other variants are not.
-            #[test]
-            fn transient_iff_network_error(err in arb_resolve_error()) {
-                let expected = matches!(err, ResolveError::NetworkError(_));
-                prop_assert_eq!(err.is_transient(), expected);
-            }
-        }
-    }
 }

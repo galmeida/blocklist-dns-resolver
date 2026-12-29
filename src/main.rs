@@ -317,7 +317,6 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     /// Verifies that when no domains fail (empty error code set), the aggregate
     /// exit code is 0, indicating complete success. This is the happy-path
@@ -350,36 +349,5 @@ mod tests {
         codes.insert(1);
         codes.insert(3);
         assert_eq!(aggregate_exit_codes(&codes), 5);
-    }
-
-    // Generates a random Vec<i32> of exit codes sampled from {0, 1, 2, 3, 4, 6},
-    // collects the non-zero codes into a HashSet, and verifies that
-    // `aggregate_exit_codes` returns:
-    // - 0 when the non-zero set is empty (all succeeded)
-    // - the single code when exactly one distinct non-zero code exists
-    // - 5 when two or more distinct non-zero codes exist
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_exit_code_aggregation(
-            raw_codes in proptest::collection::vec(
-                proptest::sample::select(vec![0, 1, 2, 3, 4, 6]),
-                0..=20,
-            )
-        ) {
-            let non_zero: HashSet<i32> = raw_codes
-                .iter()
-                .copied()
-                .filter(|&c| c != 0)
-                .collect();
-
-            let result = aggregate_exit_codes(&non_zero);
-
-            match non_zero.len() {
-                0 => prop_assert_eq!(result, 0),
-                1 => prop_assert_eq!(result, *non_zero.iter().next().unwrap()),
-                _ => prop_assert_eq!(result, 5),
-            }
-        }
     }
 }

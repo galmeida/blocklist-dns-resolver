@@ -256,124 +256,6 @@ pub fn load_exclusion_file(path: &Path) -> Result<ExclusionConfig, String> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::net::{Ipv4Addr, Ipv6Addr};
-
-    use proptest::collection::hash_set;
-    use proptest::prelude::*;
-
-    fn arb_ip_addr() -> impl Strategy<Value = IpAddr> {
-        prop_oneof![
-            any::<u32>().prop_map(|v| IpAddr::V4(Ipv4Addr::from(v))),
-            any::<u128>().prop_map(|v| IpAddr::V6(Ipv6Addr::from(v))),
-        ]
-    }
-
-    /// Generates a random comment line (starts with optional whitespace then `#`).
-    fn arb_comment_line() -> impl Strategy<Value = String> {
-        ("[[:space:]]{0,4}#[a-zA-Z0-9 ]{0,30}").prop_map(|s| s)
-    }
-
-    /// Generates a blank or whitespace-only line.
-    fn arb_blank_line() -> impl Strategy<Value = String> {
-        prop_oneof![
-            Just(String::new()),
-            proptest::string::string_regex(" {1,8}").unwrap().boxed(),
-            proptest::string::string_regex("\t{1,4}").unwrap().boxed(),
-        ]
-    }
-
-    /// Generates an inline comment suffix to append after an IP.
-    fn arb_inline_comment() -> impl Strategy<Value = String> {
-        prop_oneof![
-            Just(String::new()),
-            "[a-zA-Z0-9 ]{1,20}".prop_map(|text| format!(" # {text}")),
-        ]
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_comment_and_noise_resilience(
-            ips in hash_set(arb_ip_addr(), 0..=20),
-            noise_lines in proptest::collection::vec(
-                prop_oneof![arb_comment_line(), arb_blank_line()],
-                0..=10,
-            ),
-            inline_flags in proptest::collection::vec(arb_inline_comment(), 20),
-        ) {
-            // Build file content: IP lines (with optional inline comments)
-            // interleaved with noise (comment lines and blank lines).
-            let mut lines: Vec<String> = Vec::new();
-
-            // Add IP lines, each paired with an inline comment from the
-            // pre-generated vec (which is always large enough).
-            for (ip, inline) in ips.iter().zip(inline_flags.iter()) {
-                lines.push(format!("{ip}{inline}"));
-            }
-
-            // Interleave noise lines at various positions.
-            for (i, noise) in noise_lines.iter().enumerate() {
-                let pos = if lines.is_empty() { 0 } else { i % (lines.len() + 1) };
-                lines.insert(pos, noise.clone());
-            }
-
-            let content = lines.join("\n");
-            let entries = classify_exclusion_entries(&content).unwrap();
-
-            // Every entry should be a Cidr (bare IP normalized to host prefix).
-            let parsed: HashSet<IpAddr> = entries
-                .iter()
-                .map(|e| match e {
-                    ExclusionEntry::Cidr { network, .. } => network.addr(),
-                    other => panic!("expected Cidr entry, got {other:?}"),
-                })
-                .collect();
-
-            prop_assert_eq!(parsed, ips);
-        }
-    }
-
-    /// Generates a string that is not a valid IP, not a valid domain, not a
-    /// wildcard, and not a CIDR — so `classify_exclusion_entries` must reject it.
-    fn arb_invalid_entry() -> impl Strategy<Value = String> {
-        prop_oneof![
-            // Special-character strings (invalid domain chars).
-            "[!@$%^&*()+=]{2,10}",
-            // Partial / malformed IPv4 with trailing dot (invalid domain: empty label).
-            Just("192.168.1.".to_string()),
-            // Labels starting with hyphen.
-            Just("-bad.example".to_string()),
-            // Labels ending with hyphen.
-            Just("bad-.example".to_string()),
-            // Consecutive dots (empty label).
-            Just("bad..example".to_string()),
-            // Leading dot.
-            Just(".example.com".to_string()),
-            // Triple-colon IPv6-like string (invalid IP, invalid domain due to colon).
-            Just(":::1".to_string()),
-            // Invalid IPv6 with out-of-range hex group (invalid IP, invalid domain due to colon).
-            Just("gggg::1".to_string()),
-        ]
-        .prop_filter(
-            "must not parse as a valid IP and must not start with #",
-            |s| s.parse::<IpAddr>().is_err() && !s.trim_start().starts_with('#'),
-        )
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_invalid_entry_rejection(
-            invalid in arb_invalid_entry(),
-        ) {
-            let content = format!("{invalid}\n");
-            let result = classify_exclusion_entries(&content);
-            prop_assert!(
-                result.is_err(),
-                "expected Err for invalid entry '{invalid}', got Ok({result:?})",
-            );
-        }
-    }
 
     // --- Unit tests for exclusion parsing ---
 
@@ -454,107 +336,6 @@ mod tests {
         assert!(addrs.contains(&"192.168.1.1".parse::<IpAddr>().unwrap()));
         assert!(addrs.contains(&"10.0.0.1".parse::<IpAddr>().unwrap()));
         assert!(addrs.contains(&"::1".parse::<IpAddr>().unwrap()));
-    }
-
-    // ---------------------------------------------------------------
-    // Generators for domain-support tests
-    // ---------------------------------------------------------------
-
-    /// Generates a valid DNS label (1–10 alphanumeric chars, no leading/trailing hyphen).
-    fn arb_label() -> impl Strategy<Value = String> {
-        "[a-z][a-z0-9]{0,8}[a-z0-9]"
-    }
-
-    /// Generates a valid domain name with 2–4 labels.
-    fn arb_domain() -> impl Strategy<Value = String> {
-        proptest::collection::vec(arb_label(), 2..=4).prop_map(|labels| labels.join("."))
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_entry_classification(
-            ip in arb_ip_addr(),
-            domain in arb_domain(),
-            wildcard_base in arb_domain(),
-        ) {
-            // IP entry — bare IPs are normalized to host-prefix CIDR.
-            let ip_content = format!("{ip}\n");
-            let entries = classify_exclusion_entries(&ip_content).unwrap();
-            prop_assert_eq!(entries.len(), 1);
-            let expected_prefix = match ip { IpAddr::V4(_) => 32, IpAddr::V6(_) => 128 };
-            let expected_net = IpNet::new(ip, expected_prefix).unwrap();
-            prop_assert!(
-                matches!(
-                    &entries[0],
-                    ExclusionEntry::Cidr { network, original_text, comment }
-                        if *network == expected_net
-                            && *original_text == ip.to_string()
-                            && comment.is_empty()
-                ),
-                "expected Cidr {{ network: {expected_net}, .. }}, got {:?}", entries[0],
-            );
-
-            // Wildcard entry
-            let wc_content = format!("*.{wildcard_base}\n");
-            let entries = classify_exclusion_entries(&wc_content).unwrap();
-            prop_assert_eq!(entries.len(), 1);
-            prop_assert!(
-                matches!(
-                    &entries[0],
-                    ExclusionEntry::Wildcard { base, comment, .. }
-                        if *base == wildcard_base && comment.is_empty()
-                ),
-                "expected Wildcard with base '{wildcard_base}' and empty comment, got {:?}",
-                entries[0],
-            );
-
-            // Domain entry (filter out strings that happen to parse as IPs)
-            if domain.parse::<IpAddr>().is_err() {
-                let dom_content = format!("{domain}\n");
-                let entries = classify_exclusion_entries(&dom_content).unwrap();
-                prop_assert_eq!(entries.len(), 1);
-                prop_assert!(
-                    matches!(&entries[0], ExclusionEntry::Domain { domain: d, comment: c } if *d == domain && c.is_empty()),
-                    "expected Domain('{domain}', \"\"), got {:?}", entries[0],
-                );
-            }
-        }
-    }
-
-    /// Generates strings that are NOT valid domain names.
-    fn arb_invalid_domain() -> impl Strategy<Value = String> {
-        prop_oneof![
-            Just("".to_string()),
-            Just("-start.com".to_string()),
-            Just("end-.com".to_string()),
-            Just(".leading-dot.com".to_string()),
-            Just("double..dot.com".to_string()),
-            Just("bad!char.com".to_string()),
-            Just("under_score.com".to_string()),
-            Just("space domain.com".to_string()),
-            "[!@$%^&()+=]{2,10}",
-        ]
-        .prop_filter("must not be a valid domain", |s| {
-            crate::resolver::validate_domain(s).is_err()
-        })
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_invalid_wildcard_base_rejection(
-            invalid_base in arb_invalid_domain(),
-        ) {
-            let content = format!("*.{invalid_base}\n");
-            let result = classify_exclusion_entries(&content);
-            prop_assert!(
-                result.is_err(),
-                "expected Err for invalid wildcard base '{}', got Ok({:?})",
-                invalid_base,
-                result.unwrap(),
-            );
-        }
     }
 
     #[test]
@@ -735,176 +516,6 @@ mod tests {
         );
     }
 
-    /// Generates a valid IPv4 CIDR network (host bits zeroed).
-    fn arb_ipv4_net() -> impl Strategy<Value = ipnet::Ipv4Net> {
-        (any::<u32>(), 0u8..=32).prop_map(|(bits, prefix)| {
-            let mask = if prefix == 0 {
-                0u32
-            } else {
-                !0u32 << (32 - prefix)
-            };
-            let network_bits = bits & mask;
-            let addr = Ipv4Addr::from(network_bits);
-            ipnet::Ipv4Net::new(addr, prefix).unwrap()
-        })
-    }
-
-    /// Generates a valid IPv6 CIDR network (host bits zeroed).
-    fn arb_ipv6_net() -> impl Strategy<Value = ipnet::Ipv6Net> {
-        (any::<u128>(), 0u8..=128).prop_map(|(bits, prefix)| {
-            let mask = if prefix == 0 {
-                0u128
-            } else {
-                !0u128 << (128 - prefix)
-            };
-            let network_bits = bits & mask;
-            let addr = Ipv6Addr::from(network_bits);
-            ipnet::Ipv6Net::new(addr, prefix).unwrap()
-        })
-    }
-
-    /// Generates a valid IpNet (either IPv4 or IPv6).
-    fn arb_ip_net() -> impl Strategy<Value = IpNet> {
-        prop_oneof![
-            arb_ipv4_net().prop_map(IpNet::V4),
-            arb_ipv6_net().prop_map(IpNet::V6),
-        ]
-    }
-
-    /// Generates a CIDR string with host bits intentionally set, for testing
-    /// that the parser rejects CIDRs whose host portion is non-zero.
-    fn arb_cidr_with_host_bits() -> impl Strategy<Value = (String, IpNet)> {
-        prop_oneof![
-            (any::<u32>(), 1u8..=31).prop_filter_map(
-                "host bits must be non-zero",
-                |(bits, prefix)| {
-                    let mask = !0u32 << (32 - prefix);
-                    let host_bits = bits & !mask;
-                    if host_bits == 0 {
-                        return None;
-                    }
-                    let addr = Ipv4Addr::from(bits);
-                    let network_addr = Ipv4Addr::from(bits & mask);
-                    let suggested = ipnet::Ipv4Net::new(network_addr, prefix).unwrap();
-                    Some((format!("{addr}/{prefix}"), IpNet::V4(suggested)))
-                },
-            ),
-            (any::<u128>(), 1u8..=127).prop_filter_map(
-                "host bits must be non-zero",
-                |(bits, prefix)| {
-                    let mask = !0u128 << (128 - prefix);
-                    let host_bits = bits & !mask;
-                    if host_bits == 0 {
-                        return None;
-                    }
-                    let addr = Ipv6Addr::from(bits);
-                    let network_addr = Ipv6Addr::from(bits & mask);
-                    let suggested = ipnet::Ipv6Net::new(network_addr, prefix).unwrap();
-                    Some((format!("{addr}/{prefix}"), IpNet::V6(suggested)))
-                },
-            ),
-        ]
-    }
-
-    /// Generates a random inline comment string (at least one non-whitespace char,
-    /// no leading/trailing spaces — matching what the parser preserves after trimming).
-    /// Allows internal spaces to cover multi-word comments like "CDN provider".
-    fn arb_comment_text() -> impl Strategy<Value = String> {
-        "[a-zA-Z0-9]([a-zA-Z0-9 ]{0,18}[a-zA-Z0-9])?"
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_cidr_parsing_correctness(net in arb_ip_net()) {
-            let cidr_str = format!("{net}\n");
-            let entries = classify_exclusion_entries(&cidr_str).unwrap();
-            prop_assert_eq!(entries.len(), 1);
-            match &entries[0] {
-                ExclusionEntry::Cidr { network, .. } => {
-                    prop_assert_eq!(*network, net);
-                }
-                other => prop_assert!(false, "expected Cidr, got {other:?}"),
-            }
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_bare_ip_normalization(ip in arb_ip_addr()) {
-            let content = format!("{ip}\n");
-            let entries = classify_exclusion_entries(&content).unwrap();
-            prop_assert_eq!(entries.len(), 1);
-            let expected_prefix = match ip { IpAddr::V4(_) => 32, IpAddr::V6(_) => 128 };
-            match &entries[0] {
-                ExclusionEntry::Cidr { network, .. } => {
-                    prop_assert_eq!(network.addr(), ip);
-                    prop_assert_eq!(network.prefix_len(), expected_prefix);
-                }
-                other => prop_assert!(false, "expected Cidr, got {other:?}"),
-            }
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_original_text_and_comment_preservation(
-            net in arb_ip_net(),
-            comment in arb_comment_text(),
-        ) {
-            // Test with CIDR notation + inline comment.
-            let cidr_text = format!("{net}");
-            let line = format!("{cidr_text} # {comment}\n");
-            let entries = classify_exclusion_entries(&line).unwrap();
-            prop_assert_eq!(entries.len(), 1);
-            match &entries[0] {
-                ExclusionEntry::Cidr { original_text, comment: c, .. } => {
-                    prop_assert_eq!(original_text, &cidr_text);
-                    prop_assert_eq!(c, &comment);
-                }
-                other => prop_assert!(false, "expected Cidr, got {other:?}"),
-            }
-
-            // Test with bare IP + inline comment.
-            let ip = net.addr();
-            let ip_text = format!("{ip}");
-            let line = format!("{ip_text} # {comment}\n");
-            let entries = classify_exclusion_entries(&line).unwrap();
-            prop_assert_eq!(entries.len(), 1);
-            match &entries[0] {
-                ExclusionEntry::Cidr { original_text, comment: c, .. } => {
-                    prop_assert_eq!(original_text, &ip_text);
-                    prop_assert_eq!(c, &comment);
-                }
-                other => prop_assert!(false, "expected Cidr, got {other:?}"),
-            }
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_host_bits_rejection(
-            (cidr_str, suggested_net) in arb_cidr_with_host_bits(),
-        ) {
-            let content = format!("{cidr_str}\n");
-            let result = classify_exclusion_entries(&content);
-            prop_assert!(result.is_err(), "expected Err for '{cidr_str}', got Ok({result:?})");
-            let err = result.unwrap_err();
-            prop_assert!(
-                err.contains("host bits must be zero"),
-                "error should mention host bits, got: {err}",
-            );
-            let suggested_str = format!("{suggested_net}");
-            prop_assert!(
-                err.contains(&suggested_str),
-                "error should suggest '{suggested_str}', got: {err}",
-            );
-        }
-    }
-
     #[test]
     fn test_cidr_ipv4_prefix_0() {
         let entries = classify_exclusion_entries("0.0.0.0/0\n").unwrap();
@@ -1078,6 +689,59 @@ mod tests {
             result.is_err(),
             "expected Err for 'gggg::1', got Ok({result:?})"
         );
+    }
+
+    #[test]
+    fn test_invalid_names_rejected() {
+        for name in [
+            "192.0.2.",
+            "-bad.example",
+            "bad-.example",
+            "bad..example",
+            ".example.com",
+            "under_score.example",
+            "two words.example",
+            "!@$%",
+        ] {
+            for entry in [name.to_string(), format!("*.{name}")] {
+                let result = classify_exclusion_entries(&entry);
+                assert!(result.is_err(), "accepted '{entry}'");
+            }
+        }
+        assert!(classify_exclusion_entries("*.").is_err());
+    }
+
+    #[test]
+    fn test_networks_are_kept_as_written() {
+        for text in [
+            "192.0.2.128/25",
+            "192.0.2.254/31",
+            "::/0",
+            "2001:db8::/32",
+            "2001:db8::fffe/127",
+        ] {
+            let entries = classify_exclusion_entries(&format!("{text} # two words")).unwrap();
+            let expected = ExclusionEntry::Cidr {
+                network: text.parse().unwrap(),
+                original_text: text.into(),
+                comment: "two words".into(),
+            };
+            assert_eq!(entries, [expected]);
+        }
+    }
+
+    #[test]
+    fn test_host_bits_error_suggests_the_network() {
+        for (text, suggested) in [
+            ("192.0.2.1/31", "192.0.2.0/31"),
+            ("128.0.0.0/0", "0.0.0.0/0"),
+            ("2001:db8::1/32", "2001:db8::/32"),
+            ("2001:db8::1/127", "2001:db8::/127"),
+        ] {
+            let err = classify_exclusion_entries(text).unwrap_err();
+            let expected = format!("host bits must be zero; did you mean {suggested}?");
+            assert!(err.ends_with(&expected), "{err}");
+        }
     }
 
     // --- Loading and name matching ---

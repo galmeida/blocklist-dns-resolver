@@ -334,182 +334,6 @@ fn format_error_breakdown(errors: &[(u64, &str)]) -> String {
 mod tests {
     use super::*;
 
-    use proptest::prelude::*;
-
-    /// Parsed summary values extracted from the output of `Metrics::summarise()`.
-    ///
-    /// Used exclusively by the round-trip property test to verify that the
-    /// formatted summary can be parsed back into the original counter values.
-    struct ParsedSummary {
-        resolved_domains: u64,
-        resolved_ips: u64,
-        duplicate_entries_removed: u64,
-        duplicate_ips_collapsed: u64,
-        excluded_lines: u64,
-        matched_domains: u64,
-        matched_cidrs: u64,
-        passthrough_ips: u64,
-        passthrough_cidrs: u64,
-        input_network: u64,
-        input_dns_server: u64,
-        input_invalid: u64,
-        input_cname_chain: u64,
-        input_internal: u64,
-        excl_network: u64,
-        excl_dns_server: u64,
-        excl_invalid: u64,
-        excl_cname_chain: u64,
-        excl_internal: u64,
-    }
-
-    /// Extracts a u64 from the first decimal number found in the text.
-    fn parse_first_u64(text: &str) -> u64 {
-        let start = text.find(|c: char| c.is_ascii_digit()).unwrap();
-        let end = text[start..]
-            .find(|c: char| !c.is_ascii_digit())
-            .map_or(text.len(), |e| start + e);
-        text[start..end].parse().unwrap()
-    }
-
-    /// Parses a per-error-type breakdown parenthetical like
-    /// `(2 network, 1 DNS server, 3 CNAME chain)` into the five error type
-    /// counts. Types not mentioned in the breakdown are returned as zero.
-    fn parse_error_breakdown(breakdown: &str) -> [u64; 5] {
-        let mut counts = [0u64; 5];
-        let labels = [
-            "network",
-            "DNS server",
-            "invalid",
-            "CNAME chain",
-            "internal",
-        ];
-        for (i, label) in labels.iter().enumerate() {
-            // Match "N label" where label may be followed by comma, paren, or end
-            let pattern = format!("(\\d+) {label}");
-            if let Some(cap) = find_labeled_count(&pattern, breakdown) {
-                counts[i] = cap;
-            }
-        }
-        counts
-    }
-
-    /// Finds the first match of `(\d+) <suffix>` in the text and returns the
-    /// captured number. Uses simple string searching to avoid a regex dependency.
-    fn find_labeled_count(pattern_label: &str, text: &str) -> Option<u64> {
-        // pattern_label is like "(\d+) network" — extract the label after "(\d+) "
-        let label = &pattern_label[6..];
-        let idx = text.find(label)?;
-        // Walk backwards from the space before the label to find the number
-        let before = &text[..idx].trim_end();
-        let num_start = before
-            .rfind(|c: char| !c.is_ascii_digit())
-            .map_or(0, |i| i + 1);
-        before[num_start..].parse().ok()
-    }
-
-    /// Parses the output of `Metrics::summarise()` into a `ParsedSummary`.
-    ///
-    /// Skips the `Time:` line as it is non-deterministic.
-    fn parse_summary(summary: &str) -> ParsedSummary {
-        let lines: Vec<&str> = summary.lines().collect();
-
-        // Resolved line: "Resolved:  N domains, M IPs"
-        let resolved_line = lines[0];
-        let resolved_domains = parse_first_u64(resolved_line);
-        let after_domains = resolved_line.find("domains,").unwrap() + "domains, ".len();
-        let resolved_ips = parse_first_u64(&resolved_line[after_domains..]);
-
-        // Dedup line (optional, four states):
-        //   "Dedup:     N input entries removed, M duplicate IPs collapsed"
-        //   "Dedup:     M duplicate IPs collapsed"
-        //   "Dedup:     N input entries removed"
-        //   (omitted when both zero)
-        let mut line_idx = 1;
-        let mut duplicate_entries_removed = 0u64;
-        let mut duplicate_ips_collapsed = 0u64;
-        if line_idx < lines.len() && lines[line_idx].starts_with("Dedup:") {
-            let dedup_line = lines[line_idx];
-            if let Some(entries_pos) = dedup_line.find("input entries removed") {
-                let before_entries = &dedup_line[..entries_pos];
-                duplicate_entries_removed = parse_first_u64(before_entries);
-            }
-            if let Some(ips_pos) = dedup_line.find("duplicate IPs collapsed") {
-                let before_ips = &dedup_line[..ips_pos];
-                // Find the last number before "duplicate IPs collapsed"
-                let trimmed = before_ips.trim_end();
-                let num_end = trimmed.len();
-                let num_start = trimmed
-                    .rfind(|c: char| !c.is_ascii_digit())
-                    .map_or(0, |i| i + 1);
-                duplicate_ips_collapsed = trimmed[num_start..num_end].parse().unwrap();
-            }
-            line_idx += 1;
-        }
-
-        // Excluded line: "Excluded:  0 IPs" or "Excluded:  N IPs (M domains, K CIDR)"
-        let excluded_line = lines[line_idx];
-        line_idx += 1;
-        let excluded_lines = parse_first_u64(excluded_line);
-        let (matched_domains, matched_cidrs) = if let Some(paren_start) = excluded_line.find('(') {
-            let paren_content = &excluded_line[paren_start..];
-            let md = parse_first_u64(paren_content);
-            let after_domains_kw = paren_content.find("domains,").unwrap() + "domains, ".len();
-            let mc = parse_first_u64(&paren_content[after_domains_kw..]);
-            (md, mc)
-        } else {
-            (0, 0)
-        };
-
-        // Passthrough line: "Passthrough: N IPs, M CIDRs"
-        let passthrough_line = lines[line_idx];
-        line_idx += 1;
-        let passthrough_ips = parse_first_u64(passthrough_line);
-        let after_ips = passthrough_line.find("IPs,").unwrap() + "IPs, ".len();
-        let passthrough_cidrs = parse_first_u64(&passthrough_line[after_ips..]);
-
-        // Failed lines: optional
-        let mut input_errors = [0u64; 5];
-        let mut excl_errors = [0u64; 5];
-
-        if line_idx < lines.len() && !lines[line_idx].starts_with("Time:") {
-            let failed_line = lines[line_idx];
-            if failed_line.contains("input domains") {
-                let paren_start = failed_line.find('(').unwrap();
-                input_errors = parse_error_breakdown(&failed_line[paren_start..]);
-                line_idx += 1;
-            }
-            if line_idx < lines.len() && !lines[line_idx].starts_with("Time:") {
-                let excl_line = lines[line_idx];
-                if excl_line.contains("exclusion entries") {
-                    let paren_start = excl_line.find('(').unwrap();
-                    excl_errors = parse_error_breakdown(&excl_line[paren_start..]);
-                }
-            }
-        }
-
-        ParsedSummary {
-            resolved_domains,
-            resolved_ips,
-            duplicate_entries_removed,
-            duplicate_ips_collapsed,
-            excluded_lines,
-            matched_domains,
-            matched_cidrs,
-            passthrough_ips,
-            passthrough_cidrs,
-            input_network: input_errors[0],
-            input_dns_server: input_errors[1],
-            input_invalid: input_errors[2],
-            input_cname_chain: input_errors[3],
-            input_internal: input_errors[4],
-            excl_network: excl_errors[0],
-            excl_dns_server: excl_errors[1],
-            excl_invalid: excl_errors[2],
-            excl_cname_chain: excl_errors[3],
-            excl_internal: excl_errors[4],
-        }
-    }
-
     // ── Unit tests for Metrics helper methods ─────────────────────────
 
     /// Verifies that `set_total_domains` stores a value retrievable via
@@ -640,192 +464,63 @@ mod tests {
         );
     }
 
-    proptest! {
-        /// Error variant counter correctness
-        #[test]
-        fn error_variant_counter_correctness(
-            net_count in 0u64..50,
-            dns_count in 0u64..50,
-            inv_count in 0u64..50,
-            cname_count in 0u64..50,
-            int_count in 0u64..50,
-        ) {
-            let m = Metrics::new();
-            let total = net_count + dns_count + inv_count + cname_count + int_count;
-
-            // add_error: input domain error counters
-            for _ in 0..net_count {
-                m.add_error(&ResolveError::NetworkError("t".into()));
-            }
-            for _ in 0..dns_count {
-                m.add_error(&ResolveError::DnsServerError("t".into()));
-            }
-            for _ in 0..inv_count {
-                m.add_error(&ResolveError::InvalidDomain("t".into()));
-            }
-            for _ in 0..cname_count {
-                m.add_error(&ResolveError::CnameChainError("t".into()));
-            }
-            for _ in 0..int_count {
-                m.add_error(&ResolveError::InternalError("t".into()));
-            }
-
-            prop_assert_eq!(m.input_network_errors.load(Relaxed), net_count);
-            prop_assert_eq!(m.input_dns_server_errors.load(Relaxed), dns_count);
-            prop_assert_eq!(m.input_invalid_domain_errors.load(Relaxed), inv_count);
-            prop_assert_eq!(m.input_cname_chain_errors.load(Relaxed), cname_count);
-            prop_assert_eq!(m.input_internal_errors.load(Relaxed), int_count);
-
-            let sum = m.input_network_errors.load(Relaxed)
-                + m.input_dns_server_errors.load(Relaxed)
-                + m.input_invalid_domain_errors.load(Relaxed)
-                + m.input_cname_chain_errors.load(Relaxed)
-                + m.input_internal_errors.load(Relaxed);
-            prop_assert_eq!(sum, total);
-
-            // add_exclusion_error: exclusion entry error counters
-            let m2 = Metrics::new();
-
-            for _ in 0..net_count {
-                m2.add_exclusion_error(&ResolveError::NetworkError("t".into()));
-            }
-            for _ in 0..dns_count {
-                m2.add_exclusion_error(&ResolveError::DnsServerError("t".into()));
-            }
-            for _ in 0..inv_count {
-                m2.add_exclusion_error(&ResolveError::InvalidDomain("t".into()));
-            }
-            for _ in 0..cname_count {
-                m2.add_exclusion_error(&ResolveError::CnameChainError("t".into()));
-            }
-            for _ in 0..int_count {
-                m2.add_exclusion_error(&ResolveError::InternalError("t".into()));
-            }
-
-            prop_assert_eq!(m2.excl_network_errors.load(Relaxed), net_count);
-            prop_assert_eq!(m2.excl_dns_server_errors.load(Relaxed), dns_count);
-            prop_assert_eq!(m2.excl_invalid_domain_errors.load(Relaxed), inv_count);
-            prop_assert_eq!(m2.excl_cname_chain_errors.load(Relaxed), cname_count);
-            prop_assert_eq!(m2.excl_internal_errors.load(Relaxed), int_count);
-
-            let excl_sum = m2.excl_network_errors.load(Relaxed)
-                + m2.excl_dns_server_errors.load(Relaxed)
-                + m2.excl_invalid_domain_errors.load(Relaxed)
-                + m2.excl_cname_chain_errors.load(Relaxed)
-                + m2.excl_internal_errors.load(Relaxed);
-            prop_assert_eq!(excl_sum, total);
+    /// Adds a different number of errors of each type, with `add`.
+    fn add_errors(first: u64, add: impl Fn(&ResolveError)) {
+        let errors = [
+            ResolveError::NetworkError(String::new()),
+            ResolveError::DnsServerError(String::new()),
+            ResolveError::InvalidDomain(String::new()),
+            ResolveError::CnameChainError(String::new()),
+            ResolveError::InternalError(String::new()),
+        ];
+        for (count, err) in (first..).zip(&errors) {
+            (0..count).for_each(|_| add(err));
         }
+    }
 
-        /// Summary round-trip with passthrough counters and four-state Dedup line
-        #[test]
-        fn summary_round_trip(
-            resolved_domains in 0u64..100,
-            resolved_ips in 0u64..100,
-            duplicate_entries_removed in 0u64..100,
-            duplicate_ips_collapsed in 0u64..100,
-            excluded_lines in 0u64..100,
-            passthrough_ips in 0u64..100,
-            passthrough_cidrs in 0u64..100,
-            domain_set_size in 0usize..20,
-            cidr_set_size in 0usize..20,
-            input_network in 0u64..50,
-            input_dns_server in 0u64..50,
-            input_invalid in 0u64..50,
-            input_cname_chain in 0u64..50,
-            input_internal in 0u64..50,
-            excl_network in 0u64..50,
-            excl_dns_server in 0u64..50,
-            excl_invalid in 0u64..50,
-            excl_cname_chain in 0u64..50,
-            excl_internal in 0u64..50,
-        ) {
-            let m = Metrics::new();
-
-            for _ in 0..resolved_domains {
-                m.add_resolved_domain();
-            }
-            for _ in 0..resolved_ips {
-                m.add_resolved_ip();
-            }
-            for _ in 0..excluded_lines {
-                m.add_excluded_line();
-            }
-            m.add_duplicate_entries_removed(duplicate_entries_removed);
-            m.record_duplicate_ips_collapsed(duplicate_ips_collapsed);
-            for _ in 0..passthrough_ips {
-                m.add_passthrough_ip();
-            }
-            for _ in 0..passthrough_cidrs {
-                m.add_passthrough_cidr();
-            }
-
-            // Populate sets with unique entries
-            for i in 0..domain_set_size {
-                m.record_domain_entry_match(&format!("domain-{i}"));
-            }
-            for i in 0..cidr_set_size {
-                m.record_cidr_entry_match(&format!("cidr-{i}"));
-            }
-
-            // Populate error counters via typed error instances
-            for _ in 0..input_network {
-                m.add_error(&ResolveError::NetworkError("t".into()));
-            }
-            for _ in 0..input_dns_server {
-                m.add_error(&ResolveError::DnsServerError("t".into()));
-            }
-            for _ in 0..input_invalid {
-                m.add_error(&ResolveError::InvalidDomain("t".into()));
-            }
-            for _ in 0..input_cname_chain {
-                m.add_error(&ResolveError::CnameChainError("t".into()));
-            }
-            for _ in 0..input_internal {
-                m.add_error(&ResolveError::InternalError("t".into()));
-            }
-            for _ in 0..excl_network {
-                m.add_exclusion_error(&ResolveError::NetworkError("t".into()));
-            }
-            for _ in 0..excl_dns_server {
-                m.add_exclusion_error(&ResolveError::DnsServerError("t".into()));
-            }
-            for _ in 0..excl_invalid {
-                m.add_exclusion_error(&ResolveError::InvalidDomain("t".into()));
-            }
-            for _ in 0..excl_cname_chain {
-                m.add_exclusion_error(&ResolveError::CnameChainError("t".into()));
-            }
-            for _ in 0..excl_internal {
-                m.add_exclusion_error(&ResolveError::InternalError("t".into()));
-            }
-
-            let summary = m.summarise();
-            let parsed = parse_summary(&summary);
-
-            prop_assert_eq!(parsed.resolved_domains, resolved_domains);
-            prop_assert_eq!(parsed.resolved_ips, resolved_ips);
-            prop_assert_eq!(parsed.duplicate_entries_removed, duplicate_entries_removed);
-            prop_assert_eq!(parsed.duplicate_ips_collapsed, duplicate_ips_collapsed);
-            prop_assert_eq!(parsed.excluded_lines, excluded_lines);
-            prop_assert_eq!(parsed.passthrough_ips, passthrough_ips);
-            prop_assert_eq!(parsed.passthrough_cidrs, passthrough_cidrs);
-
-            // When excluded_lines is 0, the summary shows "Excluded:  0 IPs"
-            // with no breakdown, so set cardinalities cannot be recovered.
-            if excluded_lines > 0 {
-                prop_assert_eq!(parsed.matched_domains, domain_set_size as u64);
-                prop_assert_eq!(parsed.matched_cidrs, cidr_set_size as u64);
-            }
-            prop_assert_eq!(parsed.input_network, input_network);
-            prop_assert_eq!(parsed.input_dns_server, input_dns_server);
-            prop_assert_eq!(parsed.input_invalid, input_invalid);
-            prop_assert_eq!(parsed.input_cname_chain, input_cname_chain);
-            prop_assert_eq!(parsed.input_internal, input_internal);
-            prop_assert_eq!(parsed.excl_network, excl_network);
-            prop_assert_eq!(parsed.excl_dns_server, excl_dns_server);
-            prop_assert_eq!(parsed.excl_invalid, excl_invalid);
-            prop_assert_eq!(parsed.excl_cname_chain, excl_cname_chain);
-            prop_assert_eq!(parsed.excl_internal, excl_internal);
+    /// Every counter has a different value, so that a mix-up shows.
+    #[test]
+    fn summary_shows_every_counter() {
+        let m = Metrics::new();
+        (0..20).for_each(|_| m.add_resolved_domain());
+        (0..30).for_each(|_| m.add_resolved_ip());
+        m.add_duplicate_entries_removed(40);
+        m.record_duplicate_ips_collapsed(50);
+        (0..16).for_each(|_| m.add_excluded_line());
+        for entry in ["a.example", "b.example", "a.example"] {
+            m.record_domain_entry_match(entry);
         }
+        m.record_cidr_entry_match("192.0.2.0/24");
+        (0..17).for_each(|_| m.add_covered_line());
+        (0..18).for_each(|_| m.add_passthrough_ip());
+        (0..19).for_each(|_| m.add_passthrough_cidr());
+        add_errors(1, |err| m.add_error(err));
+        add_errors(6, |err| m.add_exclusion_error(err));
+
+        let summary = m.summarise();
+        let (counters, time) = summary.rsplit_once('\n').unwrap();
+        assert_eq!(
+            counters,
+            "\
+Resolved:  20 domains, 30 IPs
+Dedup:     40 input entries removed, 50 duplicate IPs collapsed
+Excluded:  16 IPs (2 domains, 1 CIDR)
+Covered:   17 entries
+Passthrough: 18 IPs, 19 CIDRs
+Failed:    15 input domains (1 network, 2 DNS server, 3 invalid, 4 CNAME chain, 5 internal)
+           40 exclusion entries (6 network, 7 DNS server, 8 invalid, 9 CNAME chain, 10 internal)"
+        );
+        assert!(time.starts_with("Time:"), "{time}");
+    }
+
+    #[test]
+    fn summary_with_only_exclusion_errors() {
+        let m = Metrics::new();
+        m.add_exclusion_error(&ResolveError::NetworkError(String::new()));
+        let summary = m.summarise();
+        assert!(
+            summary.contains("\nFailed:    1 exclusion entries (1 network)\n"),
+            "{summary}"
+        );
     }
 }
