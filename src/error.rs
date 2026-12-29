@@ -4,7 +4,7 @@ use std::fmt;
 
 /// Represents the different error types that can occur during DNS resolution.
 /// Each variant carries a descriptive string and maps to a specific exit code.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ResolveError {
     /// The provided domain name has invalid syntax. Exit code: 1.
     /// The string contains the pre-formatted detail: `invalid domain name '<domain>' — <reason>`

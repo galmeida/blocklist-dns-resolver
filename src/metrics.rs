@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::error::ResolveError;
+use crate::exclusion::ExclusionReason;
 
 /// Thread-safe metrics collector shared across all pipeline stages via `Arc<Metrics>`.
 ///
@@ -20,6 +21,7 @@ pub struct Metrics {
     resolved_domains: AtomicU64,
     resolved_ips: AtomicU64,
     excluded_lines: AtomicU64,
+    covered_lines: AtomicU64,
     passthrough_ips: AtomicU64,
     passthrough_cidrs: AtomicU64,
     total_domains: AtomicU64,
@@ -48,6 +50,7 @@ impl Metrics {
             resolved_domains: AtomicU64::new(0),
             resolved_ips: AtomicU64::new(0),
             excluded_lines: AtomicU64::new(0),
+            covered_lines: AtomicU64::new(0),
             passthrough_ips: AtomicU64::new(0),
             passthrough_cidrs: AtomicU64::new(0),
             total_domains: AtomicU64::new(0),
@@ -77,6 +80,22 @@ impl Metrics {
     /// Increments the resolved IP counter by one.
     pub fn add_resolved_ip(&self) {
         self.resolved_ips.fetch_add(1, Relaxed);
+    }
+
+    /// Call this for each entry commented out because an active network
+    /// contains it.
+    pub fn add_covered_line(&self) {
+        self.covered_lines.fetch_add(1, Relaxed);
+    }
+
+    /// Call this for each entry commented out by an exclusion.
+    pub fn record_excluded_line(&self, reason: &ExclusionReason) {
+        self.add_excluded_line();
+        if reason.is_name {
+            self.record_domain_entry_match(&reason.entry);
+        } else {
+            self.record_cidr_entry_match(&reason.entry);
+        }
     }
 
     /// Increments the excluded line counter by one.
@@ -181,18 +200,6 @@ impl Metrics {
         self.duplicate_entries_removed.load(Relaxed)
     }
 
-    /// Returns the duplicate IPs collapsed count (test-only accessor).
-    #[cfg(test)]
-    pub fn duplicate_ips_collapsed(&self) -> u64 {
-        self.duplicate_ips_collapsed.load(Relaxed)
-    }
-
-    /// Returns a snapshot of the matched domain entries set.
-    #[cfg(test)]
-    pub fn matched_domain_entries_snapshot(&self) -> HashSet<String> {
-        self.matched_domain_entries.lock().unwrap().clone()
-    }
-
     /// Reads all internal counters and set cardinalities and returns the
     /// formatted execution summary string.
     ///
@@ -204,6 +211,7 @@ impl Metrics {
         let resolved_domains = self.resolved_domains.load(Relaxed);
         let resolved_ips = self.resolved_ips.load(Relaxed);
         let excluded_lines = self.excluded_lines.load(Relaxed);
+        let covered_lines = self.covered_lines.load(Relaxed);
         let passthrough_ips = self.passthrough_ips.load(Relaxed);
         let passthrough_cidrs = self.passthrough_cidrs.load(Relaxed);
         let matched_domains = self.matched_domain_entries.lock().unwrap().len() as u64;
@@ -266,6 +274,11 @@ impl Metrics {
             out.push_str(&format!(
                 "Excluded:  {excluded_lines} IPs ({matched_domains} domains, {matched_cidrs} CIDR)\n"
             ));
+        }
+
+        // Covered line (omitted when zero)
+        if covered_lines > 0 {
+            out.push_str(&format!("Covered:   {covered_lines} entries\n"));
         }
 
         // Passthrough line (always emitted for consistency with Resolved line)

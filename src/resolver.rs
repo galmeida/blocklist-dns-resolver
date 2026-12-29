@@ -1,15 +1,16 @@
 //! DNS resolution logic module
 
 use std::collections::HashSet;
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig};
-use hickory_resolver::name_server::TokioConnectionProvider;
-use hickory_resolver::proto::rr::record_data::RData;
-use hickory_resolver::proto::rr::RecordType;
-use hickory_resolver::proto::ProtoErrorKind;
-use hickory_resolver::{ResolveErrorKind, Resolver};
+use hickory_resolver::config::{NameServerConfig, ResolverConfig};
+use hickory_resolver::net::runtime::TokioRuntimeProvider;
+use hickory_resolver::net::{DnsError, NetError};
+use hickory_resolver::proto::op::ResponseCode;
+use hickory_resolver::proto::rr::{RData, RecordType};
+use hickory_resolver::TokioResolver;
 
 use crate::error::ResolveError;
 
@@ -23,6 +24,22 @@ pub struct ResolveResult {
     /// Non-fatal errors encountered during resolution (e.g. a failed A/AAAA
     /// query for one hop in a CNAME chain while other hops succeeded).
     pub warnings: Vec<String>,
+    /// A and AAAA lookups that failed, so that some addresses may be missing.
+    pub failed_lookups: Vec<FailedLookup>,
+}
+
+/// An address lookup that got no usable answer from the DNS server. An answer
+/// that there are no such records is not a failure.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedLookup {
+    pub record_type: RecordType,
+    pub error: ResolveError,
+}
+
+impl fmt::Display for FailedLookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} lookup failed: {}", self.record_type, self.error)
+    }
 }
 
 /// Carries retry configuration for `resolve_domain_with_retry`.
@@ -51,7 +68,10 @@ impl Default for RetryPolicy {
 /// transient `NetworkError` failures. On success or non-transient error, returns
 /// immediately. On transient error with retries remaining, sleeps for
 /// `min(initial_backoff * 2^attempt_index, max_backoff)` before retrying.
-/// After exhausting all retries, returns the final transient error.
+///
+/// A result with a transient failed lookup is retried too. After the last
+/// attempt, returns the latest such result if there is one, so that addresses
+/// already found are not lost, or else the final transient error.
 pub(crate) async fn retry_with_backoff<F, Fut>(
     domain: &str,
     policy: &RetryPolicy,
@@ -61,44 +81,76 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<ResolveResult, ResolveError>>,
 {
+    let mut partial_result: Option<ResolveResult> = None;
     let mut last_error: Option<ResolveError> = None;
 
     for attempt in 0..=policy.max_retries {
-        match resolve_fn().await {
-            Ok(result) => return Ok(result),
-            Err(e) if e.is_transient() => {
-                if attempt < policy.max_retries {
-                    tracing::debug!(
-                        "retrying '{domain}' (attempt {attempt}/{max}): {e}",
-                        attempt = attempt + 2,
-                        max = policy.max_retries + 1,
-                    );
-                    let backoff = policy
-                        .initial_backoff
-                        .saturating_mul(2u32.saturating_pow(attempt));
-                    let clamped = backoff.min(policy.max_backoff);
-                    tokio::time::sleep(clamped).await;
+        let failure = match resolve_fn().await {
+            Ok(result) => {
+                let transient = |failed: &&FailedLookup| failed.error.is_transient();
+                match result.failed_lookups.iter().find(transient) {
+                    None => return Ok(result),
+                    Some(failed) => {
+                        let failure = failed.to_string();
+                        partial_result = Some(result);
+                        failure
+                    }
                 }
-                last_error = Some(e);
             }
-            Err(e) => return Err(e),
+            Err(e) if e.is_transient() => {
+                let failure = e.to_string();
+                last_error = Some(e);
+                failure
+            }
+            Err(e) => return partial_result.ok_or(e),
+        };
+        if attempt < policy.max_retries {
+            tracing::debug!(
+                "retrying '{domain}' (attempt {attempt}/{max}): {failure}",
+                attempt = attempt + 2,
+                max = policy.max_retries + 1,
+            );
+            let backoff = policy
+                .initial_backoff
+                .saturating_mul(2u32.saturating_pow(attempt));
+            let clamped = backoff.min(policy.max_backoff);
+            tokio::time::sleep(clamped).await;
         }
     }
 
-    Err(last_error.expect("internal error: retry loop exited without an error"))
+    partial_result
+        .ok_or_else(|| last_error.expect("internal error: retry loop exited without an error"))
 }
 
 /// Resolves the given domain with retry and exponential backoff for transient errors.
 ///
 /// Calls `resolve_domain` up to `policy.max_retries + 1` times. On `NetworkError`,
-/// waits for the computed backoff duration before retrying. All other error variants
-/// are returned immediately.
+/// for the whole domain or for one of its address lookups, waits for the computed
+/// backoff duration before retrying. All other error variants are returned
+/// immediately.
 pub async fn resolve_domain_with_retry(
     domain: &str,
-    resolver: &Resolver<TokioConnectionProvider>,
+    resolver: &TokioResolver,
     policy: &RetryPolicy,
 ) -> Result<ResolveResult, ResolveError> {
     retry_with_backoff(domain, policy, || resolve_domain(domain, resolver)).await
+}
+
+/// Converts a domain name to the form used for comparing and resolving names:
+/// ASCII lower case, without the final dot of a fully qualified name.
+///
+/// The dot is kept after a numeric label, which cannot be a top-level domain,
+/// so that validation rejects a mistyped address such as `192.0.2.`.
+pub fn normalize_domain(domain: &str) -> String {
+    let mut name = domain.to_ascii_lowercase();
+    let is_qualified = name.strip_suffix('.').is_some_and(|rest| {
+        let last_label = rest.rsplit('.').next().unwrap_or_default();
+        !last_label.bytes().all(|b| b.is_ascii_digit())
+    });
+    if is_qualified {
+        name.pop();
+    }
+    name
 }
 
 /// Validates that the given domain name has correct syntax.
@@ -263,11 +315,13 @@ pub fn evaluate_hop_warnings(
 ///
 /// Uses the system configuration, with EDNS enabled so that answers larger
 /// than 512 bytes can arrive over UDP.
-pub fn build_resolver() -> Result<Resolver<TokioConnectionProvider>, ResolveError> {
-    let mut builder =
-        Resolver::builder_tokio().map_err(|e| ResolveError::internal_error(&format!("{e}")))?;
+pub fn build_resolver() -> Result<TokioResolver, ResolveError> {
+    let mut builder = TokioResolver::builder_tokio()
+        .map_err(|e| ResolveError::internal_error(&format!("{e}")))?;
     builder.options_mut().edns0 = true;
-    Ok(builder.build())
+    builder
+        .build()
+        .map_err(|e| ResolveError::internal_error(&format!("{e}")))
 }
 
 /// Call this to convert the raw `--server` flag value into a `SocketAddr`
@@ -299,12 +353,17 @@ pub(crate) fn parse_dns_server_address(addr: &str) -> Result<SocketAddr, Resolve
 /// at the given socket address, using default `ResolverOpts` except for EDNS,
 /// which is enabled so that answers larger than 512 bytes can arrive over UDP.
 /// TCP remains the fallback for answers that are still truncated.
-pub fn build_resolver_with_server(sock: SocketAddr) -> Resolver<TokioConnectionProvider> {
-    let name_servers = NameServerConfigGroup::from_ips_clear(&[sock.ip()], sock.port(), true);
-    let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
-    let mut builder = Resolver::builder_with_config(config, TokioConnectionProvider::default());
+pub fn build_resolver_with_server(sock: SocketAddr) -> Result<TokioResolver, ResolveError> {
+    let mut name_server = NameServerConfig::udp_and_tcp(sock.ip());
+    for connection in &mut name_server.connections {
+        connection.port = sock.port();
+    }
+    let config = ResolverConfig::from_name_servers(vec![name_server]);
+    let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
     builder.options_mut().edns0 = true;
-    builder.build()
+    builder
+        .build()
+        .map_err(|e| ResolveError::internal_error(&format!("{e}")))
 }
 
 /// Resolves the given domain name to its IPv4 and IPv6 addresses, following CNAME chains.
@@ -315,7 +374,7 @@ pub fn build_resolver_with_server(sock: SocketAddr) -> Resolver<TokioConnectionP
 /// 4. Returns aggregated results or an appropriate error
 pub(crate) async fn resolve_domain(
     domain: &str,
-    resolver: &Resolver<TokioConnectionProvider>,
+    resolver: &TokioResolver,
 ) -> Result<ResolveResult, ResolveError> {
     validate_domain(domain)?;
 
@@ -323,27 +382,31 @@ pub(crate) async fn resolve_domain(
     let mut ipv6_addresses: Vec<Ipv6Addr> = Vec::new();
     let mut cname_chain: Vec<String> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mut failed_lookups: Vec<FailedLookup> = Vec::new();
     let mut visited: HashSet<String> = HashSet::new();
     let mut current_domain = domain.to_string();
 
     visited.insert(current_domain.to_lowercase());
 
     loop {
-        // Query for CNAME first to detect chains
-        let cname_target: Option<String> =
-            match resolver.lookup(&current_domain, RecordType::CNAME).await {
-                Ok(lookup) => {
-                    let mut target = None;
-                    for rdata in lookup.iter() {
-                        if let RData::CNAME(cname) = rdata {
-                            target = Some(cname.0.to_string().trim_end_matches('.').to_string());
-                            break;
-                        }
+        // Query for CNAME first to detect chains. A failure here loses no
+        // addresses: the A and AAAA lookups below follow CNAMEs themselves.
+        let cname_target: Option<String> = match resolver
+            .lookup(current_domain.as_str(), RecordType::CNAME)
+            .await
+        {
+            Ok(lookup) => {
+                let mut target = None;
+                for record in lookup.answers() {
+                    if let RData::CNAME(cname) = &record.data {
+                        target = Some(cname.0.to_string().trim_end_matches('.').to_string());
+                        break;
                     }
-                    target
                 }
-                Err(_) => None,
-            };
+                target
+            }
+            Err(_) => None,
+        };
 
         // Collect per-hop results
         let mut hop_ipv4: Vec<Ipv4Addr> = Vec::new();
@@ -352,30 +415,50 @@ pub(crate) async fn resolve_domain(
         let mut aaaa_err: Option<ResolveError> = None;
 
         // Query A records for the current domain
-        match resolver.lookup(&current_domain, RecordType::A).await {
+        match resolver
+            .lookup(current_domain.as_str(), RecordType::A)
+            .await
+        {
             Ok(lookup) => {
-                for record in lookup.record_iter() {
-                    if let RData::A(a) = record.data() {
+                for record in lookup.answers() {
+                    if let RData::A(a) = &record.data {
                         hop_ipv4.push(a.0);
                     }
                 }
             }
             Err(e) => {
-                a_err = Some(map_resolve_error(&current_domain, &e));
+                let error = map_resolve_error(&current_domain, &e);
+                if is_failed_lookup(&e) {
+                    failed_lookups.push(FailedLookup {
+                        record_type: RecordType::A,
+                        error: error.clone(),
+                    });
+                }
+                a_err = Some(error);
             }
         }
 
         // Query AAAA records for the current domain
-        match resolver.lookup(&current_domain, RecordType::AAAA).await {
+        match resolver
+            .lookup(current_domain.as_str(), RecordType::AAAA)
+            .await
+        {
             Ok(lookup) => {
-                for record in lookup.record_iter() {
-                    if let RData::AAAA(aaaa) = record.data() {
+                for record in lookup.answers() {
+                    if let RData::AAAA(aaaa) = &record.data {
                         hop_ipv6.push(aaaa.0);
                     }
                 }
             }
             Err(e) => {
-                aaaa_err = Some(map_resolve_error(&current_domain, &e));
+                let error = map_resolve_error(&current_domain, &e);
+                if is_failed_lookup(&e) {
+                    failed_lookups.push(FailedLookup {
+                        record_type: RecordType::AAAA,
+                        error: error.clone(),
+                    });
+                }
+                aaaa_err = Some(error);
             }
         }
 
@@ -384,11 +467,15 @@ pub(crate) async fn resolve_domain(
         if !hop_has_results {
             // Both failed — check if this is the first hop with no prior results
             if cname_chain.is_empty() && ipv4_addresses.is_empty() && ipv6_addresses.is_empty() {
-                // First hop total failure — return error (preserve existing behavior)
-                if let Some(err) = a_err {
-                    return Err(err);
-                }
-                if let Some(err) = aaaa_err {
+                // First hop total failure — return the most relevant error: one
+                // worth retrying, then any failed lookup, then "no such record".
+                let transient = |failed: &&FailedLookup| failed.error.is_transient();
+                let failed = failed_lookups
+                    .iter()
+                    .find(transient)
+                    .or(failed_lookups.first())
+                    .map(|failed| failed.error.clone());
+                if let Some(err) = failed.or(a_err).or(aaaa_err) {
                     return Err(err);
                 }
             } else {
@@ -440,27 +527,43 @@ pub(crate) async fn resolve_domain(
         ipv6_addresses,
         cname_chain,
         warnings,
+        failed_lookups,
     })
 }
 
-/// Maps a hickory-resolver `ResolveError` to our `ResolveError` type.
+/// Returns whether a lookup failed, as opposed to the DNS server answering that
+/// the name or the record does not exist, which is also reported as an error.
+fn is_failed_lookup(err: &NetError) -> bool {
+    match err {
+        NetError::Dns(DnsError::NoRecordsFound(no_records)) => !matches!(
+            no_records.response_code,
+            ResponseCode::NoError | ResponseCode::NXDomain
+        ),
+        _ => true,
+    }
+}
+
+/// Maps a hickory-resolver error to our `ResolveError` type.
 ///
-/// - I/O errors, timeouts, and connection issues → `NetworkError`
 /// - NXDOMAIN, SERVFAIL, and other DNS response errors → `DnsServerError`
-fn map_resolve_error(domain: &str, err: &hickory_resolver::ResolveError) -> ResolveError {
-    match err.kind() {
-        ResolveErrorKind::Proto(proto_err) => match proto_err.kind() {
-            ProtoErrorKind::Io(_) => ResolveError::network_error(domain, &format!("{err}")),
-            ProtoErrorKind::Timeout => ResolveError::network_error(domain, "query timed out"),
-            ProtoErrorKind::NoConnections => {
-                ResolveError::network_error(domain, "no DNS servers available")
-            }
-            ProtoErrorKind::NoRecordsFound { response_code, .. } => {
-                ResolveError::dns_server_error(domain, &format!("{response_code}"))
-            }
-            _ => ResolveError::dns_server_error(domain, &format!("{err}")),
-        },
-        _ => ResolveError::network_error(domain, &format!("{err}")),
+/// - I/O errors, timeouts, and connection issues → `NetworkError`
+fn map_resolve_error(domain: &str, err: &NetError) -> ResolveError {
+    match err {
+        NetError::Dns(DnsError::NoRecordsFound(no_records)) => {
+            ResolveError::dns_server_error(domain, &no_records.response_code.to_string())
+        }
+        NetError::Dns(DnsError::ResponseCode(code)) => {
+            ResolveError::dns_server_error(domain, &code.to_string())
+        }
+        NetError::Dns(_)
+        | NetError::Proto(_)
+        | NetError::QueryCaseMismatch
+        | NetError::ForeignClassRecord { .. } => {
+            ResolveError::dns_server_error(domain, &err.to_string())
+        }
+        NetError::Timeout => ResolveError::network_error(domain, "query timed out"),
+        NetError::NoConnections => ResolveError::network_error(domain, "no DNS servers available"),
+        _ => ResolveError::network_error(domain, &err.to_string()),
     }
 }
 
@@ -480,6 +583,20 @@ fn compute_backoff(policy: &RetryPolicy, attempt: u32) -> Duration {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// Confirms that names are lowercased and lose one final dot, and that
+    /// malformed names keep theirs so that validation still rejects them.
+    #[test]
+    fn test_normalize_domain() {
+        assert_eq!(normalize_domain("Example.COM"), "example.com");
+        assert_eq!(normalize_domain("example.com."), "example.com");
+        assert_eq!(normalize_domain("localhost."), "localhost");
+        for malformed in ["example.com..", ".", "", "192.0.2.", "192.0.2.1."] {
+            let name = normalize_domain(malformed);
+            assert!(validate_domain(&name).is_err(), "accepted '{malformed}'");
+        }
+    }
+
     /// Confirms that a valid simple domain passes validation.
     #[test]
     fn test_valid_domain() {
@@ -918,6 +1035,7 @@ mod tests {
             ipv6_addresses: vec![],
             cname_chain: vec![],
             warnings: vec![],
+            failed_lookups: Vec::new(),
         };
         assert!(
             result.ipv4_addresses.is_empty(),
@@ -1453,7 +1571,7 @@ mod tests {
     #[test]
     fn test_dns_server_build_resolver_with_server_succeeds() {
         let sock = parse_dns_server_address("192.0.2.53").unwrap();
-        let _resolver = build_resolver_with_server(sock);
+        let _resolver = build_resolver_with_server(sock).unwrap();
     }
 
     // ---- Property-based test for bare IP address parsing defaults to port 53 ----
@@ -1485,7 +1603,7 @@ mod tests {
     /// Ensures that the `--server` resolver sends EDNS queries.
     #[test]
     fn test_build_resolver_with_server_enables_edns() {
-        let resolver = build_resolver_with_server("192.0.2.53:53".parse().unwrap());
+        let resolver = build_resolver_with_server("192.0.2.53:53".parse().unwrap()).unwrap();
         assert!(resolver.options().edns0);
     }
 
@@ -1493,7 +1611,7 @@ mod tests {
     /// with 36 addresses, and sets the truncated flag instead when that answer
     /// exceeds the size the client accepts (512 bytes without EDNS).
     fn spawn_udp_only_dns_server() -> SocketAddr {
-        use hickory_resolver::proto::op::{Message, MessageType};
+        use hickory_resolver::proto::op::{Message, OpCode};
         use hickory_resolver::proto::rr::rdata::A;
         use hickory_resolver::proto::rr::Record;
 
@@ -1503,15 +1621,11 @@ mod tests {
             let mut buf = [0u8; 4096];
             while let Ok((len, client)) = socket.recv_from(&mut buf) {
                 let request = Message::from_vec(&buf[..len]).unwrap();
-                let query = request.queries()[0].clone();
+                let query = request.queries[0].clone();
 
-                let mut response = Message::new();
-                response
-                    .set_id(request.id())
-                    .set_message_type(MessageType::Response)
-                    .set_recursion_desired(true)
-                    .set_recursion_available(true)
-                    .add_query(query.clone());
+                let mut response = Message::response(request.metadata.id, OpCode::Query);
+                response.metadata.recursion_available = true;
+                response.add_query(query.clone());
                 if query.query_type() == RecordType::A {
                     for host in 1..=36 {
                         let address = RData::A(A::new(192, 0, 2, host));
@@ -1521,8 +1635,8 @@ mod tests {
 
                 let mut bytes = response.to_vec().unwrap();
                 if bytes.len() > usize::from(request.max_payload()) {
-                    response.take_answers();
-                    response.set_truncated(true);
+                    response.answers.clear();
+                    response.metadata.truncation = true;
                     bytes = response.to_vec().unwrap();
                 }
                 socket.send_to(&bytes, client).unwrap();
@@ -1535,7 +1649,7 @@ mod tests {
     /// server is reachable over UDP but refuses TCP.
     #[tokio::test]
     async fn test_large_answer_resolves_over_udp_only() {
-        let resolver = build_resolver_with_server(spawn_udp_only_dns_server());
+        let resolver = build_resolver_with_server(spawn_udp_only_dns_server()).unwrap();
 
         let result = resolve_domain("many.example.com", &resolver).await.unwrap();
 
@@ -1559,5 +1673,70 @@ mod tests {
             prop_assert_eq!(sock.ip(), ip);
             prop_assert_eq!(sock.port(), port);
         }
+    }
+
+    // ---- Retry of half-failed results ----
+
+    /// A result with an IPv4 address, whose AAAA lookup failed with `error`.
+    fn half_failed(error: ResolveError) -> ResolveResult {
+        ResolveResult {
+            ipv4_addresses: vec![Ipv4Addr::new(192, 0, 2, 1)],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+            failed_lookups: vec![FailedLookup {
+                record_type: RecordType::AAAA,
+                error,
+            }],
+        }
+    }
+
+    /// Retries over a fixed list of attempts, one retry after the first.
+    /// Returns the outcome and how many attempts were not used.
+    async fn retry_over(
+        attempts: Vec<Result<ResolveResult, ResolveError>>,
+    ) -> (Result<ResolveResult, ResolveError>, usize) {
+        let policy = RetryPolicy {
+            max_retries: 1,
+            initial_backoff: Duration::ZERO,
+            max_backoff: Duration::ZERO,
+        };
+        let mut attempts = attempts.into_iter();
+        let result = retry_with_backoff("example.com", &policy, || {
+            std::future::ready(attempts.next().unwrap())
+        })
+        .await;
+        (result, attempts.len())
+    }
+
+    #[tokio::test]
+    async fn test_transient_half_failure_is_retried() {
+        let timeout = ResolveError::network_error("example.com", "query timed out");
+        let complete = ResolveResult {
+            failed_lookups: Vec::new(),
+            ..half_failed(timeout.clone())
+        };
+        let attempts = vec![Ok(half_failed(timeout)), Ok(complete.clone())];
+        assert_eq!(retry_over(attempts).await, (Ok(complete), 0));
+    }
+
+    /// Addresses found in one attempt are kept if the next one finds none.
+    #[tokio::test]
+    async fn test_half_failed_result_is_kept_when_retries_fail() {
+        let timeout = ResolveError::network_error("example.com", "query timed out");
+        let servfail = ResolveError::dns_server_error("example.com", "SERVFAIL");
+        for last in [timeout.clone(), servfail] {
+            let partial = half_failed(timeout.clone());
+            let attempts = vec![Ok(partial.clone()), Err(last)];
+            assert_eq!(retry_over(attempts).await, (Ok(partial), 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_permanent_half_failure_is_not_retried() {
+        let servfail = ResolveError::dns_server_error("example.com", "SERVFAIL");
+        let partial = half_failed(servfail);
+        let attempts = vec![Ok(partial.clone()), Ok(partial.clone())];
+        assert_eq!(retry_over(attempts).await, (Ok(partial), 1));
     }
 }

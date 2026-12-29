@@ -1,111 +1,94 @@
-#[cfg(test)]
-use std::collections::HashSet;
+//! Exclusion list parsing and name matching module
+
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::Path;
 
-use std::sync::Arc;
-
-use hickory_resolver::name_server::TokioConnectionProvider;
-use hickory_resolver::Resolver;
 use ipnet::IpNet;
 
-use crate::metrics::Metrics;
-use crate::resolver::validate_domain;
+use crate::blocklist::Row;
+use crate::resolver::{normalize_domain, validate_domain};
 
-/// Structured reason for an IP exclusion, carrying the exclusion entry
-/// text and the optional inline comment from the exclusion file.
+/// An exclusion list entry, as shown in the output next to what it excluded.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ExclusionReason {
-    /// The exclusion list entry text (IP string, domain name, or wildcard pattern).
-    pub(crate) entry: String,
+pub struct ExclusionReason {
+    /// The entry as written in the exclusion file.
+    pub entry: String,
     /// The inline comment from the exclusion file, or empty string if none.
-    pub(crate) comment: String,
-}
-
-/// A single CIDR-based exclusion entry, storing the parsed network,
-/// the user's original text, and the optional inline comment.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CidrEntry {
-    /// The parsed CIDR network (e.g., 192.168.1.0/24 or ::1/128).
-    pub network: IpNet,
-    /// The verbatim text from the exclusion file (e.g., "192.168.1.1"
-    /// for a bare IP, "10.0.0.0/8" for explicit CIDR, or "example.com"
-    /// for a domain entry whose resolved IPs are inserted as CIDR entries).
-    pub original_text: String,
-    /// The inline comment from the exclusion file, or empty string.
     pub comment: String,
+    /// Whether the entry is a domain name or wildcard, not an address.
+    pub is_name: bool,
 }
 
-/// Holds the parsed exclusion configuration: an ordered sequence of
-/// CIDR entries (replacing the old HashMap) and wildcard patterns.
-#[derive(Debug, Clone)]
+/// The parsed exclusion list.
+///
+/// Networks, names and wildcards refer to their entry by its position in
+/// `reasons`, which follows the file order.
+#[derive(Debug, Default)]
 pub struct ExclusionConfig {
-    /// CIDR entries in file order. Bare IPs are stored as /32 or /128.
-    pub cidr_entries: Vec<CidrEntry>,
-    /// Wildcard patterns as `(pattern, base_domain, comment)` triples.
-    pub wildcards: Vec<(String, String, String)>,
+    pub reasons: Vec<ExclusionReason>,
+    /// Excluded networks. Bare IPs are stored as /32 or /128.
+    pub networks: Vec<Row>,
+    /// Domain names to resolve, whose addresses are excluded.
+    pub names: HashMap<String, u32>,
+    /// Base domains of the wildcards: `example.com` for `*.example.com`.
+    wildcards: HashMap<String, u32>,
 }
 
 impl ExclusionConfig {
-    /// Creates an empty config (no exclusions).
-    pub fn empty() -> Self {
-        Self {
-            cidr_entries: Vec::new(),
-            wildcards: Vec::new(),
+    /// Builds the config from entries in file order. When a name or wildcard is
+    /// repeated, the first one is kept.
+    fn from_entries(entries: Vec<ExclusionEntry>) -> Self {
+        let mut config = Self::default();
+        for entry in entries {
+            let id = config.reasons.len() as u32;
+            let (entry, comment, is_name) = match entry {
+                ExclusionEntry::Cidr {
+                    network,
+                    original_text,
+                    comment,
+                } => {
+                    config.networks.push(Row {
+                        net: network,
+                        source: id,
+                    });
+                    (original_text, comment, false)
+                }
+                ExclusionEntry::Domain { domain, comment } => {
+                    config.names.entry(normalize_domain(&domain)).or_insert(id);
+                    (domain, comment, true)
+                }
+                ExclusionEntry::Wildcard {
+                    pattern,
+                    base,
+                    comment,
+                } => {
+                    config.wildcards.entry(base).or_insert(id);
+                    (pattern, comment, true)
+                }
+            };
+            config.reasons.push(ExclusionReason {
+                entry,
+                comment,
+                is_name,
+            });
         }
+        config
     }
 
-    /// Returns the first CIDR entry that contains the given IP address,
-    /// traversing entries in file order (first-entry-wins).
-    pub fn find_cidr_match(&self, ip: IpAddr) -> Option<&CidrEntry> {
-        self.cidr_entries
-            .iter()
-            .find(|entry| entry.network.contains(&ip))
-    }
-
-    /// Use this to check whether a CIDR input overlaps with any exclusion entry.
+    /// Returns the closest entry that matches a normalized domain name: the
+    /// name itself, or else the longest wildcard.
     ///
-    /// Returns the first exclusion CIDR entry that overlaps with `net`, or `None`.
-    /// Two valid CIDR networks overlap if and only if one contains the other (valid
-    /// CIDRs are power-of-2 aligned, so partial overlap cannot occur). A overlaps B
-    /// if A's network address is in B, or B's network address is in A.
-    pub fn find_cidr_overlap(&self, net: IpNet) -> Option<&CidrEntry> {
-        self.cidr_entries.iter().find(|entry| {
-            entry.network.contains(&net.network()) || net.contains(&entry.network.network())
-        })
+    /// A wildcard `*.example.com` matches `example.com` and all its subdomains.
+    pub fn match_name(&self, domain: &str) -> Option<u32> {
+        let mut parents = std::iter::successors(Some(domain), |name| {
+            name.split_once('.').map(|(_, parent)| parent)
+        });
+        self.names
+            .get(domain)
+            .or_else(|| parents.find_map(|name| self.wildcards.get(name)))
+            .copied()
     }
-
-    /// Returns true if this config has no exclusions at all.
-    #[cfg(test)]
-    pub fn is_empty(&self) -> bool {
-        self.cidr_entries.is_empty() && self.wildcards.is_empty()
-    }
-}
-
-/// Checks if `domain` matches the wildcard base domain.
-///
-/// A wildcard `*.example.com` (base = `example.com`) matches:
-/// - `example.com` (the base domain itself)
-/// - `sub.example.com`, `a.b.example.com` (any subdomain)
-///
-/// It does NOT match:
-/// - `notexample.com` (different domain that happens to end with same chars)
-/// - `1example.com` (no dot separator before the base)
-///
-/// The `wildcard_base` must be pre-lowercased at parse time (see
-/// `classify_exclusion_entries`). Only the `domain` is lowercased here.
-pub fn matches_wildcard(domain: &str, wildcard_base: &str) -> bool {
-    debug_assert!(
-        wildcard_base == wildcard_base.to_lowercase(),
-        "wildcard_base must be pre-lowercased, got: {wildcard_base}"
-    );
-    let d = domain.to_lowercase();
-    if d == wildcard_base {
-        return true;
-    }
-    d.len() > wildcard_base.len() + 1
-        && d.as_bytes()[d.len() - wildcard_base.len() - 1] == b'.'
-        && d.ends_with(wildcard_base)
 }
 
 /// Classifies a single exclusion list entry.
@@ -183,8 +166,8 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
 
         // Check for wildcard pattern.
         if let Some(base) = text.strip_prefix("*.") {
-            let base = base.trim();
-            validate_domain(base).map_err(|e| {
+            let base = normalize_domain(base.trim());
+            validate_domain(&base).map_err(|e| {
                 format!(
                     "invalid wildcard pattern on line {} of exclusion list: '{}' — {}",
                     i + 1,
@@ -194,7 +177,7 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
             })?;
             entries.push(ExclusionEntry::Wildcard {
                 pattern: text.to_string(),
-                base: base.to_lowercase(),
+                base,
                 comment,
             });
             continue;
@@ -226,7 +209,7 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
         }
 
         // Try as domain name.
-        validate_domain(text).map_err(|e| {
+        validate_domain(&normalize_domain(text)).map_err(|e| {
             format!(
                 "invalid entry on line {} of exclusion list: '{}' — {}",
                 i + 1,
@@ -243,28 +226,11 @@ pub(crate) fn classify_exclusion_entries(content: &str) -> Result<Vec<ExclusionE
     Ok(entries)
 }
 
-/// Parses an exclusion list file, resolving domain entries to IPs.
+/// Reads and parses an exclusion list file, without resolving its names.
 ///
-/// Returns an `ExclusionConfig` with CIDR entries and wildcard patterns.
-/// Errors on I/O failure, invalid entries, or unresolvable domains.
-///
-/// Entry handling:
-/// - CIDR / bare-IP entries are pushed onto `cidr_entries` as `CidrEntry`
-///   values preserving the original text and inline comment.
-/// - Wildcard entries are stored in `wildcards` as `(pattern, base, comment)`
-///   triples.
-/// - Domain entries are resolved via DNS; each resolved IP is pushed onto
-///   `cidr_entries` as a host-prefix `CidrEntry` (`/32` for IPv4, `/128`
-///   for IPv6) with `original_text` set to the domain name.
-///
-/// First-entry-wins: `find_cidr_match` returns the first matching entry
-/// in file order.
-pub async fn parse_exclusion_file_async(
-    path: &Path,
-    resolver: &Resolver<TokioConnectionProvider>,
-    metrics: &Arc<Metrics>,
-) -> Result<ExclusionConfig, String> {
-    let content = tokio::fs::read_to_string(path).await.map_err(|e| {
+/// Errors on I/O failure or invalid entries.
+pub fn load_exclusion_file(path: &Path) -> Result<ExclusionConfig, String> {
+    let content = std::fs::read_to_string(path).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("exclusion list file not found: '{}'", path.display())
         } else {
@@ -276,71 +242,11 @@ pub async fn parse_exclusion_file_async(
         }
     })?;
 
-    let entries = classify_exclusion_entries(&content)?;
-
-    let mut config = ExclusionConfig::empty();
-    for entry in entries {
-        match entry {
-            ExclusionEntry::Cidr {
-                network,
-                original_text,
-                comment,
-            } => {
-                config.cidr_entries.push(CidrEntry {
-                    network,
-                    original_text,
-                    comment,
-                });
-            }
-            ExclusionEntry::Wildcard {
-                pattern,
-                base,
-                comment,
-            } => {
-                config.wildcards.push((pattern, base, comment));
-            }
-            ExclusionEntry::Domain { domain, comment } => {
-                let result = crate::resolver::resolve_domain_with_retry(
-                    &domain,
-                    resolver,
-                    &crate::resolver::RetryPolicy::default(),
-                )
-                .await
-                .map_err(|e| {
-                    metrics.add_exclusion_error(&e);
-                    format!("failed to resolve exclusion domain '{domain}' — {e}")
-                })?;
-                for ip in &result.ipv4_addresses {
-                    let addr = IpAddr::V4(*ip);
-                    let prefix_len = 32;
-                    let network = IpNet::new(addr, prefix_len).unwrap();
-                    config.cidr_entries.push(CidrEntry {
-                        network,
-                        original_text: domain.clone(),
-                        comment: comment.clone(),
-                    });
-                }
-                for ip in &result.ipv6_addresses {
-                    let addr = IpAddr::V6(*ip);
-                    let prefix_len = 128;
-                    let network = IpNet::new(addr, prefix_len).unwrap();
-                    config.cidr_entries.push(CidrEntry {
-                        network,
-                        original_text: domain.clone(),
-                        comment: comment.clone(),
-                    });
-                }
-                tracing::debug!(
-                    "resolved exclusion domain '{domain}' → {} IPs",
-                    result.ipv4_addresses.len() + result.ipv6_addresses.len(),
-                );
-            }
-        }
-    }
-
+    let config = ExclusionConfig::from_entries(classify_exclusion_entries(&content)?);
     tracing::info!(
-        "loaded exclusion list: {} CIDR entries, {} wildcard patterns",
-        config.cidr_entries.len(),
+        "loaded exclusion list: {} IPs and networks, {} names, {} wildcard patterns",
+        config.networks.len(),
+        config.names.len(),
         config.wildcards.len(),
     );
     Ok(config)
@@ -349,15 +255,11 @@ pub async fn parse_exclusion_file_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
-    use ipnet::IpNet;
     use proptest::collection::hash_set;
     use proptest::prelude::*;
-
-    fn test_resolver() -> Resolver<TokioConnectionProvider> {
-        crate::resolver::build_resolver().expect("failed to build test resolver")
-    }
 
     fn arb_ip_addr() -> impl Strategy<Value = IpAddr> {
         prop_oneof![
@@ -620,35 +522,6 @@ mod tests {
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_wildcard_matching(
-            base in arb_domain(),
-            prefix in arb_label(),
-        ) {
-            // Base domain itself matches.
-            prop_assert!(
-                matches_wildcard(&base, &base),
-                "base domain '{}' should match itself", base,
-            );
-
-            // Subdomain matches.
-            let subdomain = format!("{prefix}.{base}");
-            prop_assert!(
-                matches_wildcard(&subdomain, &base),
-                "subdomain '{}' should match base '{}'", subdomain, base,
-            );
-
-            // Non-subdomain (prefix glued without dot) must NOT match.
-            let non_sub = format!("{prefix}{base}");
-            prop_assert!(
-                !matches_wildcard(&non_sub, &base),
-                "non-subdomain '{}' should NOT match base '{}'", non_sub, base,
-            );
-        }
-    }
-
     /// Generates strings that are NOT valid domain names.
     fn arb_invalid_domain() -> impl Strategy<Value = String> {
         prop_oneof![
@@ -682,57 +555,6 @@ mod tests {
                 result.unwrap(),
             );
         }
-    }
-
-    #[test]
-    fn test_exclusion_config_empty() {
-        let cfg = ExclusionConfig::empty();
-        assert!(cfg.cidr_entries.is_empty());
-        assert!(cfg.wildcards.is_empty());
-        assert!(cfg.is_empty());
-    }
-
-    #[test]
-    fn test_exclusion_config_is_empty_false() {
-        let mut cfg = ExclusionConfig::empty();
-        cfg.cidr_entries.push(CidrEntry {
-            network: IpNet::new("192.0.2.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-            original_text: "192.0.2.1".into(),
-            comment: String::new(),
-        });
-        assert!(!cfg.is_empty());
-    }
-
-    #[test]
-    fn test_matches_wildcard_base_domain() {
-        assert!(matches_wildcard("example.com", "example.com"));
-    }
-
-    #[test]
-    fn test_matches_wildcard_subdomain() {
-        assert!(matches_wildcard("sub.example.com", "example.com"));
-    }
-
-    #[test]
-    fn test_matches_wildcard_nested_subdomain() {
-        assert!(matches_wildcard("a.b.example.com", "example.com"));
-    }
-
-    #[test]
-    fn test_matches_wildcard_not_subdomain() {
-        assert!(!matches_wildcard("notexample.com", "example.com"));
-    }
-
-    #[test]
-    fn test_matches_wildcard_prefix_no_dot() {
-        assert!(!matches_wildcard("1example.com", "example.com"));
-    }
-
-    #[test]
-    fn test_matches_wildcard_case_insensitive() {
-        // Bases are pre-lowercased at parse time; only the domain is lowered.
-        assert!(matches_wildcard("SUB.Example.COM", "example.com"));
-        assert!(matches_wildcard("Example.COM", "example.com"));
     }
 
     #[test]
@@ -913,192 +735,6 @@ mod tests {
         );
     }
 
-    /// Helper: writes `content` to a temporary file and returns its path.
-    fn write_temp_exclusion_file(name: &str, content: &str) -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!("blocklist_dns_resolver_test_{name}"));
-        std::fs::write(&path, content).expect("failed to write temp file");
-        path
-    }
-
-    #[tokio::test]
-    async fn test_async_parse_ip_only_backward_compat() {
-        let path =
-            write_temp_exclusion_file("ip_only_async", "192.168.1.1\n10.0.0.1\n::1\n2001:db8::1\n");
-        let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
-            .await
-            .unwrap();
-
-        assert_eq!(config.cidr_entries.len(), 4);
-        assert!(config.wildcards.is_empty());
-
-        assert_eq!(
-            config.cidr_entries[0],
-            CidrEntry {
-                network: IpNet::new("192.168.1.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-                original_text: "192.168.1.1".into(),
-                comment: String::new(),
-            }
-        );
-        assert_eq!(
-            config.cidr_entries[1],
-            CidrEntry {
-                network: IpNet::new("10.0.0.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-                original_text: "10.0.0.1".into(),
-                comment: String::new(),
-            }
-        );
-        assert_eq!(
-            config.cidr_entries[2],
-            CidrEntry {
-                network: IpNet::new("::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
-                original_text: "::1".into(),
-                comment: String::new(),
-            }
-        );
-        assert_eq!(
-            config.cidr_entries[3],
-            CidrEntry {
-                network: IpNet::new("2001:db8::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
-                original_text: "2001:db8::1".into(),
-                comment: String::new(),
-            }
-        );
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn test_async_parse_wildcard_entries() {
-        let path = write_temp_exclusion_file("wildcard_async", "*.example.com\n*.test.org\n");
-        let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
-            .await
-            .unwrap();
-
-        assert!(config.cidr_entries.is_empty());
-        assert_eq!(config.wildcards.len(), 2);
-        assert_eq!(
-            config.wildcards[0],
-            (
-                "*.example.com".to_string(),
-                "example.com".to_string(),
-                String::new()
-            ),
-        );
-        assert_eq!(
-            config.wildcards[1],
-            (
-                "*.test.org".to_string(),
-                "test.org".to_string(),
-                String::new()
-            ),
-        );
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn test_async_parse_mixed_ip_and_wildcard() {
-        let path = write_temp_exclusion_file(
-            "mixed_ip_wc_async",
-            "10.0.0.1\n# a comment\n*.example.com\n::1\n",
-        );
-        let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
-            .await
-            .unwrap();
-
-        assert_eq!(config.cidr_entries.len(), 2);
-        assert_eq!(config.wildcards.len(), 1);
-
-        assert_eq!(
-            config.cidr_entries[0],
-            CidrEntry {
-                network: IpNet::new("10.0.0.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-                original_text: "10.0.0.1".into(),
-                comment: String::new(),
-            }
-        );
-        assert_eq!(
-            config.cidr_entries[1],
-            CidrEntry {
-                network: IpNet::new("::1".parse::<IpAddr>().unwrap(), 128).unwrap(),
-                original_text: "::1".into(),
-                comment: String::new(),
-            }
-        );
-        assert_eq!(
-            config.wildcards[0],
-            (
-                "*.example.com".to_string(),
-                "example.com".to_string(),
-                String::new()
-            ),
-        );
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn test_async_parse_invalid_entry_error() {
-        let path = write_temp_exclusion_file("invalid_async", "10.0.0.1\nbad!entry\n");
-        let resolver = test_resolver();
-        let err = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("line 2"),
-            "error should mention line 2, got: {err}"
-        );
-        assert!(
-            err.contains("bad!entry"),
-            "error should mention the invalid text, got: {err}"
-        );
-
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[tokio::test]
-    async fn test_async_parse_file_not_found() {
-        let path =
-            std::path::PathBuf::from("/tmp/blocklist_dns_resolver_test_nonexistent_file_xyz");
-        let resolver = test_resolver();
-        let err = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
-            .await
-            .unwrap_err();
-        assert!(
-            err.contains("not found"),
-            "error should mention 'not found', got: {err}",
-        );
-    }
-
-    #[tokio::test]
-    async fn test_async_parse_first_entry_wins_for_duplicate_ips() {
-        let path = write_temp_exclusion_file("dup_ip_async", "192.168.1.1\n192.168.1.1\n");
-        let resolver = test_resolver();
-        let config = parse_exclusion_file_async(&path, &resolver, &Arc::new(Metrics::new()))
-            .await
-            .unwrap();
-
-        // With Vec, both entries are stored (no dedup).
-        assert_eq!(config.cidr_entries.len(), 2);
-        let expected = CidrEntry {
-            network: IpNet::new("192.168.1.1".parse::<IpAddr>().unwrap(), 32).unwrap(),
-            original_text: "192.168.1.1".into(),
-            comment: String::new(),
-        };
-        assert_eq!(config.cidr_entries[0], expected);
-        assert_eq!(config.cidr_entries[1], expected);
-
-        // find_cidr_match returns the first entry (first-entry-wins).
-        let ip: IpAddr = "192.168.1.1".parse().unwrap();
-        let matched = config.find_cidr_match(ip).unwrap();
-        assert_eq!(matched, &config.cidr_entries[0]);
-
-        std::fs::remove_file(&path).ok();
-    }
-
     /// Generates a valid IPv4 CIDR network (host bits zeroed).
     fn arb_ipv4_net() -> impl Strategy<Value = ipnet::Ipv4Net> {
         (any::<u32>(), 0u8..=32).prop_map(|(bits, prefix)| {
@@ -1269,151 +905,6 @@ mod tests {
         }
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_cidr_containment_correctness(
-            net in arb_ip_net(),
-            ip_inside_seed in any::<u128>(),
-            random_ip in arb_ip_addr(),
-        ) {
-            let config = ExclusionConfig {
-                cidr_entries: vec![CidrEntry {
-                    network: net,
-                    original_text: format!("{net}"),
-                    comment: String::new(),
-                }],
-                wildcards: Vec::new(),
-            };
-
-            // Generate an IP inside the network.
-            let ip_inside = match net {
-                IpNet::V4(v4) => {
-                    let network = u32::from(v4.network());
-                    let prefix = v4.prefix_len();
-                    let host_bits = 32 - prefix;
-                    let host_mask = if host_bits == 32 { !0u32 } else { (1u32 << host_bits) - 1 };
-                    let host = (ip_inside_seed as u32) & host_mask;
-                    IpAddr::V4(Ipv4Addr::from(network | host))
-                }
-                IpNet::V6(v6) => {
-                    let network = u128::from(v6.network());
-                    let prefix = v6.prefix_len();
-                    let host_bits = 128 - prefix;
-                    let host_mask = if host_bits == 128 { !0u128 } else { (1u128 << host_bits) - 1 };
-                    let host = ip_inside_seed & host_mask;
-                    IpAddr::V6(Ipv6Addr::from(network | host))
-                }
-            };
-
-            // IP inside the range must match.
-            prop_assert!(
-                config.find_cidr_match(ip_inside).is_some(),
-                "IP {ip_inside} should match {net}",
-            );
-
-            // Random IP: if it's contained, it should match; if not, it shouldn't.
-            if net.contains(&random_ip) {
-                prop_assert!(
-                    config.find_cidr_match(random_ip).is_some(),
-                    "IP {random_ip} is in {net} but find_cidr_match returned None",
-                );
-            } else {
-                prop_assert!(
-                    config.find_cidr_match(random_ip).is_none(),
-                    "IP {random_ip} is NOT in {net} but find_cidr_match returned Some",
-                );
-            }
-
-            // Cross-family: IPv4 must not match IPv6 entries and vice versa.
-            let cross_family_ip: IpAddr = match net {
-                IpNet::V4(_) => IpAddr::V6(Ipv6Addr::from(ip_inside_seed)),
-                IpNet::V6(_) => IpAddr::V4(Ipv4Addr::from(ip_inside_seed as u32)),
-            };
-            prop_assert!(
-                config.find_cidr_match(cross_family_ip).is_none(),
-                "cross-family IP {cross_family_ip} should not match {net}",
-            );
-        }
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
-        #[test]
-        fn prop_first_entry_wins_ordering(
-            base_net in arb_ip_net(),
-            extra_count in 1usize..=5,
-            ip_seed in any::<u128>(),
-        ) {
-            // Build overlapping CIDR entries: the base network plus
-            // `extra_count` broader networks that contain it.
-            let mut cidr_entries = Vec::new();
-
-            // First entry: the base network itself.
-            cidr_entries.push(CidrEntry {
-                network: base_net,
-                original_text: format!("{base_net}"),
-                comment: "first".into(),
-            });
-
-            // Additional broader entries (shorter prefix = larger range).
-            let prefix = base_net.prefix_len();
-            for i in 1..=extra_count {
-                let broader_prefix = prefix.saturating_sub(i as u8);
-                let broader_net = match base_net {
-                    IpNet::V4(v4) => {
-                        let mask = if broader_prefix == 0 { 0u32 } else { !0u32 << (32 - broader_prefix) };
-                        let network_bits = u32::from(v4.network()) & mask;
-                        IpNet::V4(ipnet::Ipv4Net::new(Ipv4Addr::from(network_bits), broader_prefix).unwrap())
-                    }
-                    IpNet::V6(v6) => {
-                        let mask = if broader_prefix == 0 { 0u128 } else { !0u128 << (128 - broader_prefix) };
-                        let network_bits = u128::from(v6.network()) & mask;
-                        IpNet::V6(ipnet::Ipv6Net::new(Ipv6Addr::from(network_bits), broader_prefix).unwrap())
-                    }
-                };
-                cidr_entries.push(CidrEntry {
-                    network: broader_net,
-                    original_text: format!("{broader_net}"),
-                    comment: format!("entry_{}", i + 1),
-                });
-            }
-
-            let config = ExclusionConfig {
-                cidr_entries,
-                wildcards: Vec::new(),
-            };
-
-            // Generate an IP inside the base network (which is also inside all broader nets).
-            let ip_inside = match base_net {
-                IpNet::V4(v4) => {
-                    let network = u32::from(v4.network());
-                    let host_bits = 32 - prefix;
-                    let host_mask = if host_bits == 32 { !0u32 } else { (1u32 << host_bits) - 1 };
-                    let host = (ip_seed as u32) & host_mask;
-                    IpAddr::V4(Ipv4Addr::from(network | host))
-                }
-                IpNet::V6(v6) => {
-                    let network = u128::from(v6.network());
-                    let host_bits = 128 - prefix;
-                    let host_mask = if host_bits == 128 { !0u128 } else { (1u128 << host_bits) - 1 };
-                    let host = ip_seed & host_mask;
-                    IpAddr::V6(Ipv6Addr::from(network | host))
-                }
-            };
-
-            // The first entry should win.
-            let matched = config.find_cidr_match(ip_inside);
-            prop_assert!(matched.is_some(), "IP {ip_inside} should match at least one entry");
-            let matched = matched.unwrap();
-            prop_assert_eq!(
-                &matched.comment, "first",
-                "expected first entry to win for IP {}, but got entry with comment '{}'",
-                ip_inside, matched.comment,
-            );
-        }
-    }
-
     #[test]
     fn test_cidr_ipv4_prefix_0() {
         let entries = classify_exclusion_entries("0.0.0.0/0\n").unwrap();
@@ -1531,127 +1022,6 @@ mod tests {
     }
 
     #[test]
-    fn test_find_cidr_match_ipv4_in_range() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "10.0.0.0/8".parse().unwrap(),
-                original_text: "10.0.0.0/8".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ip: IpAddr = "10.1.2.3".parse().unwrap();
-        assert!(config.find_cidr_match(ip).is_some());
-    }
-
-    #[test]
-    fn test_find_cidr_match_ipv4_outside_range() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "10.0.0.0/8".parse().unwrap(),
-                original_text: "10.0.0.0/8".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ip: IpAddr = "192.0.2.1".parse().unwrap();
-        assert!(config.find_cidr_match(ip).is_none());
-    }
-
-    #[test]
-    fn test_find_cidr_match_ipv6_in_range() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "2001:db8::/32".parse().unwrap(),
-                original_text: "2001:db8::/32".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ip: IpAddr = "2001:db8::1".parse().unwrap();
-        assert!(config.find_cidr_match(ip).is_some());
-    }
-
-    #[test]
-    fn test_find_cidr_match_ipv6_outside_range() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "2001:db8::/32".parse().unwrap(),
-                original_text: "2001:db8::/32".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ip: IpAddr = "fd00::1".parse().unwrap();
-        assert!(config.find_cidr_match(ip).is_none());
-    }
-
-    #[test]
-    fn test_find_cidr_match_cross_family_no_match() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "10.0.0.0/8".parse().unwrap(),
-                original_text: "10.0.0.0/8".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ipv6: IpAddr = "::1".parse().unwrap();
-        assert!(config.find_cidr_match(ipv6).is_none());
-    }
-
-    #[test]
-    fn test_find_cidr_match_ipv6_does_not_match_ipv4() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "2001:db8::/32".parse().unwrap(),
-                original_text: "2001:db8::/32".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ipv4: IpAddr = "10.0.0.1".parse().unwrap();
-        assert!(config.find_cidr_match(ipv4).is_none());
-    }
-
-    #[test]
-    fn test_find_cidr_match_first_entry_wins() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![
-                CidrEntry {
-                    network: "10.0.0.0/8".parse().unwrap(),
-                    original_text: "10.0.0.0/8".into(),
-                    comment: "broad".into(),
-                },
-                CidrEntry {
-                    network: "10.1.0.0/16".parse().unwrap(),
-                    original_text: "10.1.0.0/16".into(),
-                    comment: "narrow".into(),
-                },
-            ],
-            wildcards: Vec::new(),
-        };
-        let ip: IpAddr = "10.1.2.3".parse().unwrap();
-        let matched = config.find_cidr_match(ip).unwrap();
-        assert_eq!(matched.comment, "broad");
-        assert_eq!(matched.original_text, "10.0.0.0/8");
-    }
-
-    #[test]
-    fn test_find_cidr_match_no_match_returns_none() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "192.168.0.0/16".parse().unwrap(),
-                original_text: "192.168.0.0/16".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let ip: IpAddr = "203.0.113.8".parse().unwrap();
-        assert!(config.find_cidr_match(ip).is_none());
-    }
-
-    #[test]
     fn test_backward_compat_bare_ips_only() {
         let content = "192.168.1.1\n10.0.0.1\n::1\n";
         let entries = classify_exclusion_entries(content).unwrap();
@@ -1693,33 +1063,6 @@ mod tests {
     }
 
     #[test]
-    fn test_empty_config_no_matches() {
-        let config = ExclusionConfig::empty();
-        let ip: IpAddr = "192.0.2.1".parse().unwrap();
-        assert!(config.find_cidr_match(ip).is_none());
-        assert!(config.is_empty());
-        assert!(config.wildcards.is_empty());
-    }
-
-    /// Verifies that `matches_wildcard` panics in debug builds when
-    /// the `wildcard_base` is not pre-lowercased.
-    #[cfg(debug_assertions)]
-    #[test]
-    #[should_panic(expected = "wildcard_base must be pre-lowercased")]
-    fn test_matches_wildcard_uppercase_base_panics() {
-        matches_wildcard("sub.example.com", "EXAMPLE.COM");
-    }
-
-    /// Documents the behavioral consequence of violating the lowercase
-    /// precondition: in release builds (where `debug_assert!` is stripped),
-    /// an un-lowercased base silently fails to match.
-    #[cfg(not(debug_assertions))]
-    #[test]
-    fn test_matches_wildcard_uppercase_base_returns_false() {
-        assert!(!matches_wildcard("SUB.EXAMPLE.COM", "EXAMPLE.COM"));
-    }
-
-    #[test]
     fn test_triple_colon_rejected() {
         let result = classify_exclusion_entries(&format!("{}\n", ":::1"));
         assert!(
@@ -1737,204 +1080,97 @@ mod tests {
         );
     }
 
-    /// Returns true iff one network fully contains the other (the oracle
-    /// for overlap between two valid, power-of-2-aligned CIDRs).
-    fn networks_overlap(a: IpNet, b: IpNet) -> bool {
-        a.contains(&b.network()) || b.contains(&a.network())
+    // --- Loading and name matching ---
+
+    fn config(content: &str) -> ExclusionConfig {
+        ExclusionConfig::from_entries(classify_exclusion_entries(content).unwrap())
     }
 
-    /// Generates a pair of same-family `IpNet` values where the first
-    /// is a strict superset of the second (shorter prefix containing
-    /// the second's network address).
-    fn arb_superset_pair() -> impl Strategy<Value = (IpNet, IpNet)> {
-        prop_oneof![
-            // IPv4: pick a subnet, then widen the prefix to get a superset.
-            (arb_ipv4_net(), 1u8..=32).prop_filter_map(
-                "need room to widen prefix",
-                |(inner, extra)| {
-                    let inner_prefix = inner.prefix_len();
-                    let outer_prefix = inner_prefix.checked_sub(extra)?;
-                    let mask = if outer_prefix == 0 {
-                        0u32
-                    } else {
-                        !0u32 << (32 - outer_prefix)
-                    };
-                    let outer_addr = Ipv4Addr::from(u32::from(inner.network()) & mask);
-                    let outer = ipnet::Ipv4Net::new(outer_addr, outer_prefix).ok()?;
-                    // Ensure strict superset (different prefix).
-                    if outer.prefix_len() == inner.prefix_len() {
-                        return None;
-                    }
-                    Some((IpNet::V4(outer), IpNet::V4(inner)))
-                },
-            ),
-            // IPv6: same approach.
-            (arb_ipv6_net(), 1u8..=128).prop_filter_map(
-                "need room to widen prefix",
-                |(inner, extra)| {
-                    let inner_prefix = inner.prefix_len();
-                    let outer_prefix = inner_prefix.checked_sub(extra)?;
-                    let mask = if outer_prefix == 0 {
-                        0u128
-                    } else {
-                        !0u128 << (128 - outer_prefix)
-                    };
-                    let outer_addr = Ipv6Addr::from(u128::from(inner.network()) & mask);
-                    let outer = ipnet::Ipv6Net::new(outer_addr, outer_prefix).ok()?;
-                    if outer.prefix_len() == inner.prefix_len() {
-                        return None;
-                    }
-                    Some((IpNet::V6(outer), IpNet::V6(inner)))
-                },
-            ),
-        ]
+    /// Returns the text of the entry that matches `domain`.
+    fn matched<'a>(config: &'a ExclusionConfig, domain: &str) -> Option<&'a str> {
+        config
+            .match_name(domain)
+            .map(|id| config.reasons[id as usize].entry.as_str())
     }
 
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(100))]
+    #[test]
+    fn test_load_file_keeps_entries_in_order() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(
+            &mut file,
+            b"192.0.2.1 # router\n*.example.com\nexample.org\n198.51.100.0/24\n",
+        )
+        .unwrap();
+        let config = load_exclusion_file(file.path()).unwrap();
 
-        /// Subset case: exclusion is a superset of the input network.
-        /// `find_cidr_overlap` must return `Some`.
-        #[test]
-        fn prop_cidr_overlap_subset(
-            (superset, subset) in arb_superset_pair(),
-        ) {
-            let config = ExclusionConfig {
-                cidr_entries: vec![CidrEntry {
-                    network: superset,
-                    original_text: format!("{superset}"),
-                    comment: String::new(),
-                }],
-                wildcards: Vec::new(),
-            };
-            prop_assert!(
-                config.find_cidr_overlap(subset).is_some(),
-                "exclusion {superset} contains input {subset}, expected Some",
-            );
+        let entries: Vec<_> = config
+            .reasons
+            .iter()
+            .map(|r| (r.entry.as_str(), r.comment.as_str(), r.is_name))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("192.0.2.1", "router", false),
+                ("*.example.com", "", true),
+                ("example.org", "", true),
+                ("198.51.100.0/24", "", false),
+            ]
+        );
+        let row = |net: &str, source| Row {
+            net: net.parse().unwrap(),
+            source,
+        };
+        assert_eq!(
+            config.networks,
+            [row("192.0.2.1/32", 0), row("198.51.100.0/24", 3)]
+        );
+        assert_eq!(config.names, HashMap::from([("example.org".into(), 2)]));
+    }
+
+    #[test]
+    fn test_load_file_errors() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, b"192.0.2.1\nbad!entry\n").unwrap();
+        let err = load_exclusion_file(file.path()).unwrap_err();
+        assert!(err.contains("line 2") && err.contains("bad!entry"), "{err}");
+
+        let missing = file.path().with_extension("missing");
+        let err = load_exclusion_file(&missing).unwrap_err();
+        assert!(err.contains("not found"), "{err}");
+    }
+
+    #[test]
+    fn test_wildcard_matches_base_and_subdomains_only() {
+        let config = config("*.Example.com\n");
+        for domain in ["example.com", "sub.example.com", "a.b.example.com"] {
+            assert_eq!(matched(&config, domain), Some("*.Example.com"), "{domain}");
         }
-
-        /// Superset case: input network is a superset of the exclusion.
-        /// `find_cidr_overlap` must return `Some`.
-        #[test]
-        fn prop_cidr_overlap_superset(
-            (superset, subset) in arb_superset_pair(),
-        ) {
-            let config = ExclusionConfig {
-                cidr_entries: vec![CidrEntry {
-                    network: subset,
-                    original_text: format!("{subset}"),
-                    comment: String::new(),
-                }],
-                wildcards: Vec::new(),
-            };
-            prop_assert!(
-                config.find_cidr_overlap(superset).is_some(),
-                "input {superset} contains exclusion {subset}, expected Some",
-            );
-        }
-
-        /// General case: for any two random networks, `find_cidr_overlap`
-        /// agrees with the oracle (`networks_overlap`).
-        #[test]
-        fn prop_cidr_overlap_general(
-            exclusion_net in arb_ip_net(),
-            input_net in arb_ip_net(),
-        ) {
-            let config = ExclusionConfig {
-                cidr_entries: vec![CidrEntry {
-                    network: exclusion_net,
-                    original_text: format!("{exclusion_net}"),
-                    comment: String::new(),
-                }],
-                wildcards: Vec::new(),
-            };
-            let expected = networks_overlap(exclusion_net, input_net);
-            let actual = config.find_cidr_overlap(input_net).is_some();
-            prop_assert_eq!(
-                actual, expected,
-                "exclusion={}, input={}: expected overlap={}, got {}",
-                exclusion_net, input_net, expected, actual,
-            );
+        for domain in ["notexample.com", "1example.com", "com", "example.org"] {
+            assert_eq!(matched(&config, domain), None, "{domain}");
         }
     }
 
-    /// Exclusion is a superset of the input: exclusion `10.0.0.0/8`
-    /// fully contains input `10.1.0.0/16`, so overlap must be detected.
     #[test]
-    fn test_find_cidr_overlap_exclusion_is_superset() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "10.0.0.0/8".parse().unwrap(),
-                original_text: "10.0.0.0/8".into(),
-                comment: "broad".into(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let input: IpNet = "10.1.0.0/16".parse().unwrap();
-        let matched = config.find_cidr_overlap(input);
-        assert!(
-            matched.is_some(),
-            "exclusion 10.0.0.0/8 contains input 10.1.0.0/16"
-        );
-        assert_eq!(matched.unwrap().original_text, "10.0.0.0/8");
+    fn test_domain_does_not_match_subdomains() {
+        let config = config("example.com\n");
+        assert_eq!(matched(&config, "example.com"), Some("example.com"));
+        assert_eq!(matched(&config, "sub.example.com"), None);
     }
 
-    /// Exclusion is a subset of the input: exclusion `192.168.2.0/24`
-    /// is fully contained by input `192.168.0.0/16`, so overlap must
-    /// be detected (conservative policy excludes the entire input CIDR).
+    /// The closest entry wins, whatever the file order.
     #[test]
-    fn test_find_cidr_overlap_exclusion_is_subset() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "192.168.2.0/24".parse().unwrap(),
-                original_text: "192.168.2.0/24".into(),
-                comment: "narrow".into(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let input: IpNet = "192.168.0.0/16".parse().unwrap();
-        let matched = config.find_cidr_overlap(input);
-        assert!(
-            matched.is_some(),
-            "input 192.168.0.0/16 contains exclusion 192.168.2.0/24"
-        );
-        assert_eq!(matched.unwrap().original_text, "192.168.2.0/24");
+    fn test_closest_name_entry_wins() {
+        let config = config("*.example.com\n*.b.example.com\nc.b.example.com\n");
+        assert_eq!(matched(&config, "a.example.com"), Some("*.example.com"));
+        assert_eq!(matched(&config, "a.b.example.com"), Some("*.b.example.com"));
+        assert_eq!(matched(&config, "c.b.example.com"), Some("c.b.example.com"));
     }
 
-    /// Disjoint networks: exclusion `10.0.0.0/8` and input `172.16.0.0/12`
-    /// share no addresses, so `find_cidr_overlap` must return `None`.
     #[test]
-    fn test_find_cidr_overlap_disjoint() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "10.0.0.0/8".parse().unwrap(),
-                original_text: "10.0.0.0/8".into(),
-                comment: String::new(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let input: IpNet = "172.16.0.0/12".parse().unwrap();
-        assert!(
-            config.find_cidr_overlap(input).is_none(),
-            "10.0.0.0/8 and 172.16.0.0/12 are disjoint",
-        );
-    }
-
-    /// Exact match: exclusion and input are the same network, so overlap
-    /// must be detected.
-    #[test]
-    fn test_find_cidr_overlap_exact_match() {
-        let config = ExclusionConfig {
-            cidr_entries: vec![CidrEntry {
-                network: "192.168.1.0/24".parse().unwrap(),
-                original_text: "192.168.1.0/24".into(),
-                comment: "exact".into(),
-            }],
-            wildcards: Vec::new(),
-        };
-        let input: IpNet = "192.168.1.0/24".parse().unwrap();
-        let matched = config.find_cidr_overlap(input);
-        assert!(matched.is_some(), "identical networks must overlap");
-        assert_eq!(matched.unwrap().original_text, "192.168.1.0/24");
+    fn test_first_of_repeated_names_wins() {
+        let config = config("example.com # one\nEXAMPLE.com. # two\n");
+        assert_eq!(config.match_name("example.com"), Some(0));
+        assert_eq!(config.names.len(), 1);
     }
 }

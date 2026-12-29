@@ -1,32 +1,23 @@
 # blocklist-dns-resolver
 
-This is a weekend experiment with [spec driven](https://en.wikipedia.org/wiki/Spec-driven_development) AI code generation. I used [Kiro](https://kiro.dev/) and [Claude AI](https://claude.ai/) to generate all code here. Very few lines where manually written.
-
-I'm using this tool to block DoH and high fraud risk hosts in an [OpnSense](https://opnsense.org) firewall.
-
-All contents below this line was AI generated, don't judge me, I needed an excuse to experiment with spec driven development.
-
-A CLI tool that resolves a list of domain names to IPv4 and IPv6 addresses, for
-use as a firewall blocklist.
+A CLI tool that resolves a list of domain names to IPv4 and IPv6 addresses, for use as a firewall blocklist. The list can also contain IP addresses and networks.
 
 ```
-192.0.2.1                               # dns.example.com
-2001:db8::1                             # dns.example.net
+192.0.2.1                               # www.example.com
+2001:db8::1                             # ads.example.net
 ```
 
 ## Use case
 
-Many blocklists publish domain names, while firewalls block by IP address. This
-tool converts one into the other.
+Many blocklists publish domain names, while firewalls block by IP address. This tool converts one into the other.
 
-Some providers also publish lists that are already resolved. Resolving the
-domains yourself is useful when:
+Some providers also publish lists that are already resolved. Resolving the domains yourself is useful when:
 
-- **You need exclusions.** You can keep specific IPs, networks or domains out of
-  the blocklist.
-- **You need more frequent updates.** You can resolve the domains as often as you
-  want, without downloading the list again.
+- **You need exclusions.** You can keep specific IPs, networks or domains out of the blocklist.
+- **You need more frequent updates.** You can resolve the domains as often as you want, without downloading the list again.
 - **The provider only publishes domain names.**
+
+See [How a blocklist is built](docs/pipeline.md) for how it works.
 
 ## Installing
 
@@ -68,28 +59,25 @@ blocklist-dns-resolver --exclude exclusions.txt --server <dns-server> < domains.
 | `--server` / `-s` | system resolver | DNS server used to resolve the names: an IP address with an optional port, such as `192.0.2.53`, `192.0.2.53:5353` or `[2001:db8::53]:5353` |
 | `--log-level` | `error` | Amount of detail in the log: `none`, `error`, `warn`, `info`, `debug`, `trace` |
 | `--quiet` / `-q` | off | Show no log messages and no summary |
+| `--version` / `-V` | | Show the version |
 
 ### Exit codes
 
 | Code | Meaning |
 |------|---------|
 | `0` | Success |
-| `1` | Invalid domain name |
+| `1` | Invalid domain name, or a problem with the [exclusion list](#exclusion-list) |
 | `2` | Network error, such as a timeout |
 | `3` | DNS server error, such as a domain that does not exist |
 | `4` | CNAME chain error (a loop, or too many levels) |
 | `5` | More than one type of error |
 | `6` | Internal error |
 
-When resolving a list, domains that fail do not stop the others. The results are
-still printed, and the exit code reports the failure.
+When resolving a list, domains that fail do not stop the others. The results are still printed, and the exit code reports the failure. If only the IPv4 or only the IPv6 lookup of a domain fails, the addresses that were found are used. Use `--log-level warn` to see which domains were affected.
 
 ## Running behind a DNS filter
 
-If your system resolver blocks ads, trackers or malware, for example Pi-hole or
-AdGuard Home, it may also block the domains you are trying to resolve. The
-blocklist will then be incomplete or contain wrong addresses. Use `--server` to
-choose a DNS server that does not filter:
+If your system resolver blocks ads, trackers or malware, for example Pi-hole or AdGuard Home, it may also block the domains you are trying to resolve. The blocklist will then be incomplete or contain wrong addresses. Use `--server` to choose a DNS server that does not filter:
 
 ```sh
 blocklist-dns-resolver --server <dns-server> < domains.txt
@@ -97,46 +85,46 @@ blocklist-dns-resolver --server <dns-server> < domains.txt
 
 ## Input format
 
-List one entry per line. Blank lines and `#` comments are ignored, and
-duplicates are removed. Each entry can be a domain name, an IP address or a
-network:
+List one entry per line. Blank lines and `#` comments are ignored, and duplicates are removed. Upper and lower case are treated the same, and so is a dot at the end of a domain name. Each entry can be a domain name, an IP address or a network:
 
 ```
-dns.example.com
+www.example.com
 192.0.2.1
 198.51.100.0/24           # comment
 ```
 
-IP addresses and networks are copied to the output without being resolved,
-unless they are excluded.
+IP addresses and networks are copied to the output without being resolved, unless they are excluded.
 
 ## Output format
 
-The blocklist is printed to stdout, one IP address or network per line, followed
-by the domains it came from:
+The blocklist is printed to stdout, sorted by address, one IP address or network per line, followed by the domains it came from. An entry that was listed directly shows the entry itself:
 
 ```
-192.0.2.1                               # dns.example.com
-198.51.100.2                            # cdn.example.com, cdn.example.org
+192.0.2.1                               # www.example.com
+192.0.2.7                               # cdn.example.com, cdn.example.org, 192.0.2.7
+198.51.100.0/24                         # 198.51.100.0/24
 ```
 
-The order of the lines can change between runs. The log and the summary are
-printed to stderr, so they do not end up in the blocklist file.
+Addresses and networks inside another network in the blocklist are commented out, because that network already blocks them:
+
+```
+# 198.51.100.2 - covered by 198.51.100.0/24 (www.example.com)
+```
+
+Excluded entries are commented out too, as described [below](#exclusion-list). The log and the summary are printed to stderr, so they do not end up in the blocklist file.
 
 ## Exclusion list
 
 Use an exclusion list to keep addresses out of the blocklist, such as:
 
 - Your local network, in case a blocklist contains private addresses.
-- CDNs and shared hosting providers, where blocking one IP can also block
-  unrelated sites.
+- CDNs and shared hosting providers, where blocking one IP can also block unrelated sites.
 
 ```sh
 blocklist-dns-resolver --exclude exclusions.txt < domains.txt
 ```
 
-Excluded addresses are commented out in the output, with the entry that excluded
-them:
+Excluded addresses are commented out in the output, with the entry that excluded them:
 
 ```
 # 198.51.100.3 - excluded: 198.51.100.0/24 (cdn.example.com) [shared CDN]
@@ -158,34 +146,37 @@ cdn.example.com           # shared CDN
 | IP address | That address |
 | Network | All addresses in the network |
 | Domain name | The addresses the domain resolves to |
-| Wildcard | The addresses of any listed domain that matches, including `example.net` itself |
+| Wildcard | The addresses of any domain in your input that matches, including `example.net` itself |
 
-If a network in your domain list overlaps with an excluded network, all of it is
-excluded, even if the overlap is partial.
+An excluded address is kept out of the blocklist even if other domains or lists also contain it. When several entries match, the output shows the closest one.
+
+A wildcard only works for domains that appear in your input, because DNS cannot list all the names under a domain. To always protect a specific domain, add its full name.
+
+If a domain name in the exclusion list cannot be resolved, or if only its IPv4 or only its IPv6 lookup fails, the tool stops without printing a blocklist. This prevents it from blocking an address you want to keep reachable. A domain that simply has no IPv6 address is fine.
+
+If a network in your domain list overlaps with an excluded network, all of it is excluded, even if the overlap is partial. For example, excluding `192.0.2.1` means that `192.0.2.0/24` is not blocked at all.
 
 ## Logging and summary
 
-Only errors are logged by default. Use `--log-level warn` to see which domains
-in a list failed, `info` to follow the progress, or `debug` to investigate a
-problem.
+Only errors are logged by default. Use `--log-level warn` to see which domains in a list failed, completely or in part, `info` to follow the progress, or `debug` to investigate a problem.
 
 A summary is printed at the end of each run, unless `--quiet` is used:
 
 ```
-Resolved:  3847 domains, 9203 IPs
-Dedup:     312 input entries removed, 87 duplicate IPs collapsed
-Excluded:  142 IPs (3 domains, 2 CIDR)
+Resolved:  950 domains, 2100 IPs
+Dedup:     40 input entries removed, 25 duplicate IPs collapsed
+Excluded:  30 IPs (3 domains, 2 CIDR)
+Covered:   12 entries
 Passthrough: 5 IPs, 2 CIDRs
-Failed:    47 input domains (39 DNS server, 8 network)
-Time:      34.2s
+Failed:    50 input domains (10 network, 40 DNS server)
+Time:      12.5s
 ```
 
-`Passthrough` counts the IP addresses and networks (CIDRs) copied from the input.
+`Excluded` counts the lines commented out because of the exclusion list. The numbers in parentheses are how many domain and address entries of that list matched. `Covered` counts the entries commented out because a network in the blocklist already contains them. `Passthrough` counts the IP addresses and networks (CIDRs) copied from the input.
 
 ## Running with Docker
 
-The Docker image downloads the configured domain lists, resolves them, and
-updates the blocklist file on a schedule.
+The Docker image downloads the configured domain lists, resolves them, and updates the blocklist file on a schedule.
 
 **1. Create the folders:**
 
@@ -194,15 +185,13 @@ mkdir -p blocklist/config blocklist/data
 cd blocklist
 ```
 
-**2. List your sources** in `config/sources.txt`, one per line. Each can be a URL
-or the name of a file you put in `config/`. For example:
+**2. List your sources** in `config/sources.txt`, one per line. Each can be a URL or the name of a file you put in `config/`. For example:
 
 ```
 https://example.com/domains.txt
 ```
 
-To keep some IPs out of the blocklist, add a `config/exclusions.txt` file using
-the [exclusion list format](#exclusion-list-format).
+To keep some IPs, networks or domains out of the blocklist, add a `config/exclusions.txt` file using the [exclusion list format](#exclusion-list-format).
 
 **3. Create `docker-compose.yml`:**
 
@@ -225,11 +214,9 @@ services:
 docker compose up -d
 ```
 
-The blocklist is written to `data/blocklist.txt`. If the file is missing, check
-`docker compose logs` for errors.
+The blocklist is written to `data/blocklist.txt`. If the file is missing, check `docker compose logs` for errors.
 
-Changes to your sources and exclusions are picked up at the next update. To
-apply them immediately, run `docker compose restart`.
+Changes to your sources and exclusions are picked up at the next update. To apply them immediately, run `docker compose restart`.
 
 ### Settings
 
@@ -245,10 +232,12 @@ Change these under `environment`:
 
 ### When something fails
 
-It is normal for some domains not to resolve; the log shows how many. If a
-source cannot be downloaded, its last downloaded copy is used. If an update
-fails completely, your existing blocklist is left as it is.
+It is normal for some domains not to resolve; the log shows how many. If a source cannot be downloaded, its last downloaded copy is used. If an update fails completely, or a domain in your exclusion list cannot be resolved, your existing blocklist is left as it is.
 
-The image is available for `amd64` only. On other systems, such as a Raspberry
-Pi, replace the `image` line with
-`build: https://github.com/galmeida/blocklist-dns-resolver.git`.
+If a domain in your exclusion list keeps failing, fix or remove it, because the blocklist is not updated until then. Docker reports the container as unhealthy when there has been no successful update for three times `RESOLVE_INTERVAL`, which is 6 hours by default.
+
+The image is available for `amd64` only. On other systems, such as a Raspberry Pi, replace the `image` line with `build: https://github.com/galmeida/blocklist-dns-resolver.git`.
+
+## License
+
+See [LICENSE](LICENSE).

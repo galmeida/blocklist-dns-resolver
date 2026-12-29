@@ -16,7 +16,7 @@ pub enum LogLevel {
 const EXIT_CODE_HELP: &str = "\
 Exit Codes:
   0  Success
-  1  Invalid domain name
+  1  Invalid domain name, or a problem with the exclusion list
   2  Network error (timeout, connection refused, no route)
   3  DNS server error (SERVFAIL, NXDOMAIN)
   4  CNAME chain error (cycle detected or depth exceeded)
@@ -26,6 +26,7 @@ Exit Codes:
 #[derive(Debug, Parser)]
 #[command(
     name = "blocklist-dns-resolver",
+    version,
     about = "Resolve domain names to IPs for use in firewall blocklists"
 )]
 #[command(after_help = EXIT_CODE_HELP)]
@@ -70,6 +71,14 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// `--version` prints the version of the package.
+    #[test]
+    fn test_version_flag() {
+        let err = Cli::try_parse_from(["blocklist-dns-resolver", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
+    }
 
     /// Confirms the CLI accepts a single positional domain argument
     /// and correctly stores it as Some. Without this test, a regression in the clap
