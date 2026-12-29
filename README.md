@@ -154,7 +154,13 @@ A wildcard only works for domains that appear in your input, because DNS cannot 
 
 If a domain name in the exclusion list cannot be resolved, or if only its IPv4 or only its IPv6 lookup fails, the tool stops without printing a blocklist. This prevents it from blocking an address you want to keep reachable. A domain that simply has no IPv6 address is fine.
 
-If a network in your domain list overlaps with an excluded network, all of it is excluded, even if the overlap is partial. For example, excluding `192.0.2.1` means that `192.0.2.0/24` is not blocked at all.
+If a network in your input contains an excluded address or network, it is split into smaller networks that block the rest of it. For example, excluding `192.0.2.1` from `192.0.2.0/30` gives:
+
+```
+192.0.2.0                               # 192.0.2.0/30
+# 192.0.2.1 - excluded: 192.0.2.1 (192.0.2.0/30)
+192.0.2.2/31                            # 192.0.2.0/30
+```
 
 ## Logging and summary
 
@@ -166,13 +172,14 @@ A summary is printed at the end of each run, unless `--quiet` is used:
 Resolved:  950 domains, 2100 IPs
 Dedup:     40 input entries removed, 25 duplicate IPs collapsed
 Excluded:  30 IPs (3 domains, 2 CIDR)
+Split:     1 networks
 Covered:   12 entries
 Passthrough: 5 IPs, 2 CIDRs
 Failed:    50 input domains (10 network, 40 DNS server)
 Time:      12.5s
 ```
 
-`Excluded` counts the lines commented out because of the exclusion list. The numbers in parentheses are how many domain and address entries of that list matched. `Covered` counts the entries commented out because a network in the blocklist already contains them. `Passthrough` counts the IP addresses and networks (CIDRs) copied from the input.
+`Excluded` counts the lines commented out because of the exclusion list. The numbers in parentheses are how many domain and address entries of that list matched. `Split` counts the networks split around an exclusion. `Covered` counts the entries commented out because a network in the blocklist already contains them. `Passthrough` counts the IP addresses and networks (CIDRs) copied from the input.
 
 ## Running with Docker
 

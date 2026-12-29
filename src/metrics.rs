@@ -22,6 +22,7 @@ pub struct Metrics {
     resolved_ips: AtomicU64,
     excluded_lines: AtomicU64,
     covered_lines: AtomicU64,
+    split_networks: AtomicU64,
     passthrough_ips: AtomicU64,
     passthrough_cidrs: AtomicU64,
     total_domains: AtomicU64,
@@ -51,6 +52,7 @@ impl Metrics {
             resolved_ips: AtomicU64::new(0),
             excluded_lines: AtomicU64::new(0),
             covered_lines: AtomicU64::new(0),
+            split_networks: AtomicU64::new(0),
             passthrough_ips: AtomicU64::new(0),
             passthrough_cidrs: AtomicU64::new(0),
             total_domains: AtomicU64::new(0),
@@ -86,6 +88,11 @@ impl Metrics {
     /// contains it.
     pub fn add_covered_line(&self) {
         self.covered_lines.fetch_add(1, Relaxed);
+    }
+
+    /// Counts a network that was split around the exclusions inside it.
+    pub fn add_split_network(&self) {
+        self.split_networks.fetch_add(1, Relaxed);
     }
 
     /// Call this for each entry commented out by an exclusion.
@@ -212,6 +219,7 @@ impl Metrics {
         let resolved_ips = self.resolved_ips.load(Relaxed);
         let excluded_lines = self.excluded_lines.load(Relaxed);
         let covered_lines = self.covered_lines.load(Relaxed);
+        let split_networks = self.split_networks.load(Relaxed);
         let passthrough_ips = self.passthrough_ips.load(Relaxed);
         let passthrough_cidrs = self.passthrough_cidrs.load(Relaxed);
         let matched_domains = self.matched_domain_entries.lock().unwrap().len() as u64;
@@ -274,6 +282,11 @@ impl Metrics {
             out.push_str(&format!(
                 "Excluded:  {excluded_lines} IPs ({matched_domains} domains, {matched_cidrs} CIDR)\n"
             ));
+        }
+
+        // Split line (omitted when zero)
+        if split_networks > 0 {
+            out.push_str(&format!("Split:     {split_networks} networks\n"));
         }
 
         // Covered line (omitted when zero)
@@ -491,6 +504,7 @@ mod tests {
             m.record_domain_entry_match(entry);
         }
         m.record_cidr_entry_match("192.0.2.0/24");
+        (0..21).for_each(|_| m.add_split_network());
         (0..17).for_each(|_| m.add_covered_line());
         (0..18).for_each(|_| m.add_passthrough_ip());
         (0..19).for_each(|_| m.add_passthrough_cidr());
@@ -505,6 +519,7 @@ mod tests {
 Resolved:  20 domains, 30 IPs
 Dedup:     40 input entries removed, 50 duplicate IPs collapsed
 Excluded:  16 IPs (2 domains, 1 CIDR)
+Split:     21 networks
 Covered:   17 entries
 Passthrough: 18 IPs, 19 CIDRs
 Failed:    15 input domains (1 network, 2 DNS server, 3 invalid, 4 CNAME chain, 5 internal)

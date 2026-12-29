@@ -23,11 +23,11 @@ Input names that match an exclusion are resolved too. Their addresses are needed
 
 **3. Collect and sort.** The addresses to block and the addresses to exclude go into two separate lists, each sorted by address. Every address keeps track of where it came from.
 
-**4. Decide.** Equal addresses are merged into one entry with all its sources. The first rule that applies decides what happens to it:
+**4. Decide.** A network that contains an excluded address is first split into smaller networks that leave it out, so that the rest stays blocked. Equal addresses are merged into one entry with all its sources. The first rule that applies decides what happens to it:
 
 | Rule | Result |
 |------|--------|
-| It overlaps an exclusion | Commented out as `excluded` |
+| It is inside an exclusion | Commented out as `excluded` |
 | It is inside a network that is already blocked | Commented out as `covered` |
 | Neither | Blocked |
 
@@ -75,6 +75,7 @@ This also applies when only the IPv4 or only the IPv6 lookup fails. A name that 
 
 ## Limitations
 
-- A network that overlaps an exclusion is excluded whole. Excluding `192.0.2.1` means that `192.0.2.0/24` is not blocked at all.
+- Splitting a network adds lines. Excluding one address from a `/24` gives 8 smaller networks, and from an IPv6 `/32` it gives 96.
+- There is no limit on the size of a listed network. An entry such as `0.0.0.0/0` blocks everything that is not excluded, so use sources you trust.
 - A wildcard exclusion only knows the names that appear in the domain list. DNS cannot list all the names under a domain.
 - The result is a snapshot. Addresses change, so run the tool regularly.

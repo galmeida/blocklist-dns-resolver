@@ -209,14 +209,15 @@ fn test_wildcard_exclusion_reaches_raw_address() {
     );
 }
 
-/// A wildcard exclusion also applies to raw networks that contain the address.
+/// A wildcard exclusion also splits raw networks that contain the address.
 #[test]
 fn test_wildcard_exclusion_reaches_raw_network() {
     assert_eq!(
-        lines("203.0.113.0/24\nc.example.net\n", Some("*.example.net\n")),
+        lines("203.0.113.4/30\nc.example.net\n", Some("*.example.net\n")),
         [
-            "# 203.0.113.0/24 - excluded: *.example.net (203.0.113.0/24)",
-            "# 203.0.113.5 - excluded: *.example.net (c.example.net)",
+            "203.0.113.4 # 203.0.113.4/30",
+            "# 203.0.113.5 - excluded: *.example.net (c.example.net, 203.0.113.4/30)",
+            "203.0.113.6/31 # 203.0.113.4/30",
         ]
     );
 }
@@ -264,16 +265,34 @@ fn test_closest_exclusion_is_reported() {
     );
 }
 
-/// A network that is commented out does not cover the entries inside it.
+/// A network that contains an excluded address is split into the largest
+/// networks that leave it out. Each covers the entries inside it as usual.
 #[test]
-fn test_excluded_network_does_not_cover() {
+fn test_network_is_split_around_an_exclusion() {
+    let input = "198.51.100.0/24\nb.example.com\n";
+    let output = run(&[], input, Some("198.51.100.5 # shared CDN\n"));
+    let lines: Vec<String> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
     assert_eq!(
-        lines("198.51.100.0/24\nb.example.com\n", Some("198.51.100.5\n")),
+        lines,
         [
-            "# 198.51.100.0/24 - excluded: 198.51.100.5 (198.51.100.0/24)",
-            "198.51.100.7 # b.example.com",
+            "198.51.100.0/30 # 198.51.100.0/24",
+            "198.51.100.4 # 198.51.100.0/24",
+            "# 198.51.100.5 - excluded: 198.51.100.5 (198.51.100.0/24) [shared CDN]",
+            "198.51.100.6/31 # 198.51.100.0/24",
+            "# 198.51.100.7 - covered by 198.51.100.6/31 (b.example.com)",
+            "198.51.100.8/29 # 198.51.100.0/24",
+            "198.51.100.16/28 # 198.51.100.0/24",
+            "198.51.100.32/27 # 198.51.100.0/24",
+            "198.51.100.64/26 # 198.51.100.0/24",
+            "198.51.100.128/25 # 198.51.100.0/24",
         ]
     );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("\nSplit:     1 networks\n"), "{stderr}");
 }
 
 /// A final dot is accepted, in the input and in the exclusion file.
@@ -378,11 +397,17 @@ fn test_half_failed_exclusion_alias_stops_the_run() {
 /// An answer without records is not a failure: many names have no IPv6 address.
 #[test]
 fn test_exclusion_without_ipv6_address_works() {
-    for name in ["b.example.com", "contradictory.example.net"] {
-        let output = run(&[], "198.51.100.0/24\n", Some(name));
+    for (name, address) in [
+        ("b.example.com", "198.51.100.7"),
+        ("contradictory.example.net", "198.51.100.9"),
+    ] {
+        let output = run(&[], address, Some(name));
         assert_eq!(output.status.code(), Some(0), "{name}");
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.starts_with("# 198.51.100.0/24 - excluded"), "{name}");
+        assert!(
+            stdout.starts_with(&format!("# {address} - excluded")),
+            "{name}"
+        );
     }
 }
 
