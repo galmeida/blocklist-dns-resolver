@@ -471,14 +471,15 @@ fn test_half_failed_input_name_keeps_its_addresses() {
 }
 
 /// If a separate lookup of an alias target fails, the addresses found through
-/// the alias are kept, with a warning that names both.
+/// the alias are kept, with a warning that shows the chain once.
 #[test]
 fn test_failed_alias_target_is_a_warning() {
     let output = run(&["--log-level", "warn"], "moved.example.net\n", None);
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(output.stdout.starts_with(b"198.51.100.11 "), "{stderr}");
-    let warning = "failed to resolve CNAME target 'gone.example.net' for 'moved.example.net'";
+    let warning = "failed to resolve CNAME target 'gone.example.net' for 'moved.example.net' \
+                   (chain: moved.example.net → gone.example.net)";
     assert!(stderr.contains(warning), "{stderr}");
 }
 

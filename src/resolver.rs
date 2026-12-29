@@ -411,7 +411,6 @@ pub(crate) async fn resolve_domain(
                 // CNAME target total failure — push warning with chain context
                 let chain_str = std::iter::once(domain.to_string())
                     .chain(cname_chain.iter().cloned())
-                    .chain(std::iter::once(current_domain.clone()))
                     .collect::<Vec<_>>()
                     .join(" → ");
                 warnings.push(format!(
