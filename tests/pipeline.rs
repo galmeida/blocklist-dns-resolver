@@ -59,6 +59,10 @@ fn reply(name: &str, record_type: RecordType, nth: u8) -> Reply {
         ("bad-alias.example.net.", _) => cname("aaaa-fails.example.net."),
         ("target.example.net.", RecordType::A) => a(198, 51, 100, 6),
         ("target.example.net.", RecordType::AAAA) => aaaa(6),
+        // An alias whose target disappears after its address was found.
+        ("moved.example.net.", _) => cname("gone.example.net."),
+        ("gone.example.net.", RecordType::A) if nth == 1 => a(198, 51, 100, 11),
+        ("gone.example.net.", RecordType::A) => Reply::Error(ResponseCode::NXDomain),
         (name, _) if name.starts_with("missing.") => Reply::Error(ResponseCode::NXDomain),
         _ => Reply::Records(Vec::new()),
     }
@@ -439,4 +443,26 @@ fn test_half_failed_input_name_keeps_its_addresses() {
         assert!(stderr.contains(warning), "{stderr}");
         assert!(!stderr.contains("Failed:"), "{stderr}");
     }
+}
+
+/// If a separate lookup of an alias target fails, the addresses found through
+/// the alias are kept, with a warning that names both.
+#[test]
+fn test_failed_alias_target_is_a_warning() {
+    let output = run(&["--log-level", "warn"], "moved.example.net\n", None);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(output.stdout.starts_with(b"198.51.100.11 "), "{stderr}");
+    let warning = "failed to resolve CNAME target 'gone.example.net' for 'moved.example.net'";
+    assert!(stderr.contains(warning), "{stderr}");
+}
+
+/// A name with addresses of only one type is normal and logs nothing.
+#[test]
+fn test_missing_address_type_is_not_a_warning() {
+    let input = "b.example.com\ncontradictory.example.net\n";
+    let output = run(&["--log-level", "warn"], input, None);
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.starts_with("Resolved:"), "{stderr}");
 }

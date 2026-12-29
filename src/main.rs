@@ -3,7 +3,6 @@ mod cli;
 mod error;
 mod exclusion;
 mod metrics;
-mod records;
 mod resolver;
 mod stdin_reader;
 
