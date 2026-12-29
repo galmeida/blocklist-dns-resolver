@@ -303,15 +303,15 @@ resolve() {
 # Count active entries in the resolver output: lines that start with an IP
 # address or network. Excluded entries are written commented out ("# <ip> -
 # excluded: ...") and are not counted. This number is written to the header
-# as "# Entries:" and is also the one the empty-result check uses.
+# as "# Output entries:" and is also the one the empty-result check uses.
 count_entries() {
 	grep -cE '^[0-9A-Fa-f:][0-9A-Fa-f:.]*(/[0-9]+)?([[:space:]]|$)' "$1"
 }
 
 publish() {
-	domain_count=$(grep -cve '^[[:space:]]*$' -e '^[[:space:]]*#' "$workdir/domains.txt")
-	ip_count=$(count_entries "$workdir/ips.txt")
-	if [ "$ip_count" -eq 0 ]; then
+	input_count=$(grep -cve '^[[:space:]]*$' -e '^[[:space:]]*#' "$workdir/domains.txt")
+	output_count=$(count_entries "$workdir/ips.txt")
+	if [ "$output_count" -eq 0 ]; then
 		error "result contains no active IP entries; keeping existing $OUTPUT"
 		return 1
 	fi
@@ -324,11 +324,12 @@ publish() {
 	if ! {
 		echo "########"
 		echo "# Generated: $(timestamp)"
+		echo "# Generator: $("$RESOLVER" --version)"
 		cat "$workdir/header"
-		[ -f "$EXCLUDE_FILE" ] && echo "# Exclusions: $EXCLUDE_FILE"
+		[ -f "$EXCLUDE_FILE" ] && echo "# Exclusions: ${EXCLUDE_FILE##*/} (local file)"
 		echo "# DNS server: ${DNS_SERVER:-system resolver}"
-		echo "# Domains: $domain_count"
-		echo "# Entries: $ip_count"
+		echo "# Input entries: $input_count"
+		echo "# Output entries: $output_count"
 		echo "########"
 		cat "$workdir/ips.txt"
 	} >"$tmpfile"; then
@@ -342,7 +343,7 @@ publish() {
 		return 1
 	fi
 	tmpfile=""
-	log "updated $OUTPUT: $ip_count entries from $domain_count domains, $source_count sources"
+	log "updated $OUTPUT: $output_count output entries from $input_count input entries, $source_count sources"
 	write_stamp "$SUCCESS_FILE"
 }
 
