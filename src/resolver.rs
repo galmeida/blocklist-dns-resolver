@@ -260,10 +260,14 @@ pub fn evaluate_hop_warnings(
 /// Call this once at startup and pass the resolver into every function that
 /// needs DNS lookups. `hickory-resolver`'s `Resolver` maintains a connection
 /// pool and is designed to be reused.
+///
+/// Uses the system configuration, with EDNS enabled so that answers larger
+/// than 512 bytes can arrive over UDP.
 pub fn build_resolver() -> Result<Resolver<TokioConnectionProvider>, ResolveError> {
-    Ok(Resolver::builder_tokio()
-        .map_err(|e| ResolveError::internal_error(&format!("{e}")))?
-        .build())
+    let mut builder =
+        Resolver::builder_tokio().map_err(|e| ResolveError::internal_error(&format!("{e}")))?;
+    builder.options_mut().edns0 = true;
+    Ok(builder.build())
 }
 
 /// Call this to convert the raw `--server` flag value into a `SocketAddr`
@@ -292,11 +296,15 @@ pub(crate) fn parse_dns_server_address(addr: &str) -> Result<SocketAddr, Resolve
 /// specific upstream server instead of the system resolver.
 ///
 /// Constructs a `Resolver` with UDP and TCP name-server entries pointing
-/// at the given socket address, using default `ResolverOpts`.
+/// at the given socket address, using default `ResolverOpts` except for EDNS,
+/// which is enabled so that answers larger than 512 bytes can arrive over UDP.
+/// TCP remains the fallback for answers that are still truncated.
 pub fn build_resolver_with_server(sock: SocketAddr) -> Resolver<TokioConnectionProvider> {
     let name_servers = NameServerConfigGroup::from_ips_clear(&[sock.ip()], sock.port(), true);
     let config = ResolverConfig::from_parts(None, Vec::new(), name_servers);
-    Resolver::builder_with_config(config, TokioConnectionProvider::default()).build()
+    let mut builder = Resolver::builder_with_config(config, TokioConnectionProvider::default());
+    builder.options_mut().edns0 = true;
+    builder.build()
 }
 
 /// Resolves the given domain name to its IPv4 and IPv6 addresses, following CNAME chains.
@@ -1462,6 +1470,76 @@ mod tests {
             prop_assert_eq!(sock.ip(), ip);
             prop_assert_eq!(sock.port(), 53);
         }
+    }
+
+    // ---- EDNS tests ----
+
+    /// Ensures that the system resolver sends EDNS queries. Without EDNS, UDP
+    /// answers are limited to 512 bytes and larger ones depend on TCP.
+    #[test]
+    fn test_build_resolver_enables_edns() {
+        let resolver = build_resolver().expect("failed to build system resolver");
+        assert!(resolver.options().edns0);
+    }
+
+    /// Ensures that the `--server` resolver sends EDNS queries.
+    #[test]
+    fn test_build_resolver_with_server_enables_edns() {
+        let resolver = build_resolver_with_server("192.0.2.53:53".parse().unwrap());
+        assert!(resolver.options().edns0);
+    }
+
+    /// Starts a local DNS server that listens on UDP only. It answers A queries
+    /// with 36 addresses, and sets the truncated flag instead when that answer
+    /// exceeds the size the client accepts (512 bytes without EDNS).
+    fn spawn_udp_only_dns_server() -> SocketAddr {
+        use hickory_resolver::proto::op::{Message, MessageType};
+        use hickory_resolver::proto::rr::rdata::A;
+        use hickory_resolver::proto::rr::Record;
+
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok((len, client)) = socket.recv_from(&mut buf) {
+                let request = Message::from_vec(&buf[..len]).unwrap();
+                let query = request.queries()[0].clone();
+
+                let mut response = Message::new();
+                response
+                    .set_id(request.id())
+                    .set_message_type(MessageType::Response)
+                    .set_recursion_desired(true)
+                    .set_recursion_available(true)
+                    .add_query(query.clone());
+                if query.query_type() == RecordType::A {
+                    for host in 1..=36 {
+                        let address = RData::A(A::new(192, 0, 2, host));
+                        response.add_answer(Record::from_rdata(query.name().clone(), 60, address));
+                    }
+                }
+
+                let mut bytes = response.to_vec().unwrap();
+                if bytes.len() > usize::from(request.max_payload()) {
+                    response.take_answers();
+                    response.set_truncated(true);
+                    bytes = response.to_vec().unwrap();
+                }
+                socket.send_to(&bytes, client).unwrap();
+            }
+        });
+        addr
+    }
+
+    /// Ensures that an answer larger than 512 bytes resolves when the DNS
+    /// server is reachable over UDP but refuses TCP.
+    #[tokio::test]
+    async fn test_large_answer_resolves_over_udp_only() {
+        let resolver = build_resolver_with_server(spawn_udp_only_dns_server());
+
+        let result = resolve_domain("many.example.com", &resolver).await.unwrap();
+
+        assert_eq!(result.ipv4_addresses.len(), 36);
     }
 
     // ---- Property-based test for IP-with-port address parsing round-trip ----
