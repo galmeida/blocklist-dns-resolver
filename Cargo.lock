@@ -92,7 +92,7 @@ checksum = "3b5a669bcc736fea33ebf6dd91582933f8a3a409fec6b08e0a36d401736a86a6"
 
 [[package]]
 name = "blocklist-dns-resolver"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "hickory-resolver",

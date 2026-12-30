@@ -17,7 +17,9 @@ flowchart TD
 
 **1. Read and clean up.** Each line is an IP address, a network or a domain name. Entries are converted to one form, so that `Example.COM.` and `example.com` count as the same entry, and duplicates are removed.
 
-**2. Resolve.** Each domain name is looked up once for IPv4 and IPv6 addresses, several names at a time. Names in the exclusion list go first. Temporary failures are retried.
+**2. Resolve.** Each domain name is looked up for IPv4 and IPv6 addresses, several names at a time. Names in the exclusion list go first. Temporary failures are retried.
+
+Some names return different addresses each time. Excluded names are therefore queried again until several queries in a row find nothing new. If a cache file is used, addresses found in earlier runs are added too, until they expire.
 
 Input names that match an exclusion are resolved too. Their addresses are needed to exclude the same addresses elsewhere in the list.
 
@@ -68,10 +70,12 @@ Result:
 
 | Name | What happens |
 |------|--------------|
-| In the domain list | The run continues with the addresses that were found, and the failure is logged |
+| In the domain list | The run continues with the addresses that were found or are in the cache, and the failure is logged |
 | In the exclusion list | The run stops without a blocklist, because an address you want to keep reachable could end up in it |
 
 This also applies when only the IPv4 or only the IPv6 lookup fails. A name that simply has no address of one type is not a failure.
+
+The cache does not replace a failed lookup of a name in the exclusion list, because it could hide a mistake in that list. Only the first query of a name can fail; the repeated ones just add addresses.
 
 ## Limitations
 
@@ -79,3 +83,5 @@ This also applies when only the IPv4 or only the IPv6 lookup fails. A name that 
 - There is no limit on the size of a listed network. An entry such as `0.0.0.0/0` blocks everything that is not excluded, so use sources you trust.
 - A wildcard exclusion only knows the names that appear in the domain list. DNS cannot list all the names under a domain.
 - The result is a snapshot. Addresses change, so run the tool regularly.
+- Repeated queries cannot find every address. A DNS server may repeat the same answer for a while, and then only the cache helps, over several runs.
+- An address from the cache may no longer belong to its domain.

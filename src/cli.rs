@@ -3,7 +3,7 @@
 use clap::Parser;
 
 /// Log level for tracing output to stderr.
-#[derive(Clone, Debug, PartialEq, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, clap::ValueEnum)]
 pub enum LogLevel {
     Error,
     Warn,
@@ -37,6 +37,34 @@ pub struct Cli {
     /// Path to an IP exclusion list file
     #[arg(short = 'e', long = "exclude", value_name = "FILE")]
     pub exclude: Option<std::path::PathBuf>,
+
+    /// Query each excluded name until N queries in a row find no new address
+    #[arg(long, value_name = "N", default_value_t = 4)]
+    pub exclude_confirm_queries: u32,
+
+    /// Query an excluded name at most N times
+    #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    pub exclude_max_queries: u32,
+
+    /// Query each name to block until N queries in a row find no new address
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    pub input_confirm_queries: u32,
+
+    /// Query a name to block at most N times
+    #[arg(long, value_name = "N", default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+    pub input_max_queries: u32,
+
+    /// File that remembers the addresses of each name between runs
+    #[arg(long, value_name = "FILE")]
+    pub cache: Option<std::path::PathBuf>,
+
+    /// How long to remember the addresses of excluded names (0: not at all)
+    #[arg(long, value_name = "MINUTES", default_value_t = 10080)]
+    pub exclude_cache_ttl: u32,
+
+    /// How long to remember the addresses of names to block (0: not at all)
+    #[arg(long, value_name = "MINUTES", default_value_t = 360)]
+    pub input_cache_ttl: u32,
 
     /// Number of concurrent resolution tasks
     #[arg(short = 't', long = "threads", default_value_t = 10, value_parser = clap::value_parser!(u32).range(1..))]
@@ -77,6 +105,36 @@ mod tests {
         let err = Cli::try_parse_from(["blocklist-dns-resolver", "--version"]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
         assert!(err.to_string().contains(env!("CARGO_PKG_VERSION")));
+    }
+
+    /// Checks the defaults and limits of the query and cache options.
+    #[test]
+    fn test_query_and_cache_options() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from([&["blocklist-dns-resolver"], args].concat()).map_err(|_| ())
+        };
+        let cli = parse(&[]).unwrap();
+        assert_eq!(cli.cache, None);
+        assert_eq!(
+            (cli.exclude_confirm_queries, cli.exclude_max_queries),
+            (4, 20)
+        );
+        assert_eq!((cli.input_confirm_queries, cli.input_max_queries), (0, 20));
+        assert_eq!((cli.exclude_cache_ttl, cli.input_cache_ttl), (10080, 360));
+
+        for option in [
+            "--exclude-confirm-queries",
+            "--input-confirm-queries",
+            "--exclude-cache-ttl",
+            "--input-cache-ttl",
+        ] {
+            assert!(parse(&[option, "0"]).is_ok(), "{option}");
+            assert!(parse(&[&format!("{option}=-1")]).is_err(), "{option}");
+        }
+        for option in ["--exclude-max-queries", "--input-max-queries"] {
+            assert!(parse(&[option, "0"]).is_err(), "{option}");
+            assert!(parse(&[option, "1"]).is_ok(), "{option}");
+        }
     }
 
     /// Confirms the CLI accepts a single positional domain argument

@@ -61,6 +61,8 @@ blocklist-dns-resolver --exclude exclusions.txt --server <dns-server> < domains.
 | `--quiet` / `-q` | off | Show no log messages and no summary |
 | `--version` / `-V` | | Show the version |
 
+There are more options for [domains whose addresses change](#changing-addresses).
+
 ### Exit codes
 
 | Code | Meaning |
@@ -162,6 +164,48 @@ If a network in your input contains an excluded address or network, it is split 
 192.0.2.2/31                            # 192.0.2.0/30
 ```
 
+## Changing addresses
+
+Some domains, often on CDNs, return only a few of their addresses in each DNS answer, and different ones each time. A single lookup misses the others, so an address you excluded could still be blocked. Two features help with this:
+
+- **Repeated queries:** a domain is queried again until several queries in a row find no new address. By default, only excluded domains are.
+- **Cache:** with `--cache`, addresses found in earlier runs still count for some time after they were last seen.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--exclude-confirm-queries` | `4` | Stop after this many queries in a row without a new address. `0` queries each domain once |
+| `--exclude-max-queries` | `20` | Never query a domain more often than this in one run |
+| `--input-confirm-queries` | `0` | The same for domains to block |
+| `--input-max-queries` | `20` | The same for domains to block |
+| `--cache` | none | File that keeps the addresses between runs. It is created if it does not exist |
+| `--exclude-cache-ttl` | `10080` (7 days) | How long an address counts after it was last seen, in minutes. `0` turns the cache off for excluded domains |
+| `--input-cache-ttl` | `360` (6 hours) | The same for domains to block |
+
+The `exclude` options apply to domains in the exclusion list and to domains in your input that match a wildcard there. The `input` options apply to all others.
+
+An address can stay blocked until its time in the cache is over, even if it now belongs to another site. Keep `--input-cache-ttl` short to limit this. Exclusions always win over addresses from the cache.
+
+If the cache file is damaged, or is not a cache file, the tool logs an error, continues without it and does not change the file.
+
+### Choosing the values
+
+When these features are used, the summary shows what they did:
+
+```
+Exclude queries: 118 for 20 names (5.9 per name), 14 extra addresses, longest gap 3, 1 at maximum
+Exclude cache:   6 remembered addresses added, longest absence 52 h
+```
+
+| Value | Meaning | What to do |
+|-------|---------|------------|
+| `per name` | Average number of queries for each domain | One more than the confirm value means that few domains needed extra queries |
+| `longest gap` | The most queries in a row that found nothing new before another address appeared | If it is often just below the confirm value, raise that value |
+| `at maximum` | Domains that reached the maximum before their addresses were confirmed | Raise the maximum, or use the cache |
+| `remembered addresses added` | Addresses from the cache that this run did not find | If there are many, more confirm queries may help |
+| `longest absence` | The longest time an address was missing from the answers before it came back | If it is close to the cache time or above it, keep addresses for longer |
+
+Use `--log-level info` to see which domains needed more queries or used the cache.
+
 ## Logging and summary
 
 Only errors are logged by default. Use `--log-level warn` to see which domains in a list failed, completely or in part, `info` to follow the progress, or `debug` to investigate a problem.
@@ -179,7 +223,7 @@ Failed:    50 input domains (10 network, 40 DNS server)
 Time:      12.5s
 ```
 
-`Excluded` counts the lines commented out because of the exclusion list. The numbers in parentheses are how many domain and address entries of that list matched. `Split` counts the networks split around an exclusion. `Covered` counts the entries commented out because a network in the blocklist already contains them. `Passthrough` counts the IP addresses and networks (CIDRs) copied from the input.
+`Excluded` counts the lines commented out because of the exclusion list. The numbers in parentheses are how many domain and address entries of that list matched. `Split` counts the networks split around an exclusion. `Covered` counts the entries commented out because a network in the blocklist already contains them. `Passthrough` counts the IP addresses and networks (CIDRs) copied from the input. There are more lines when [repeated queries or the cache](#choosing-the-values) are used.
 
 ## Running with Docker
 
@@ -236,6 +280,11 @@ Change these under `environment`:
 | `DNS_SERVER` | system resolver | DNS server used to resolve the names. Use one that does not [filter results](#running-behind-a-dns-filter) |
 | `THREADS` | `50` | How many domains to resolve at the same time |
 | `OUTPUT_FILE` | `blocklist.txt` | Name of the blocklist file |
+| `EXCLUDE_CONFIRM_QUERIES`, `INPUT_CONFIRM_QUERIES` | `4`, `0` | When to stop querying domains with [changing addresses](#changing-addresses) |
+| `EXCLUDE_MAX_QUERIES`, `INPUT_MAX_QUERIES` | `20`, `20` | How often to query such a domain at most |
+| `EXCLUDE_CACHE_TTL`, `INPUT_CACHE_TTL` | `10080`, `360` | How long to remember addresses, in minutes. `0` turns this off |
+
+Addresses are remembered in `data/dns-cache.txt`. You can delete this file to start again. The log shows the [summary lines](#choosing-the-values) that help to choose these values, and how long each update took to resolve.
 
 ### When something fails
 

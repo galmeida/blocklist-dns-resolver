@@ -7,11 +7,13 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::cache::Remembered;
 use crate::error::ResolveError;
 use crate::exclusion::ExclusionReason;
+use crate::resolver::QueryStats;
 
 /// Thread-safe metrics collector shared across all pipeline stages via `Arc<Metrics>`.
 ///
@@ -40,7 +42,55 @@ pub struct Metrics {
     duplicate_ips_collapsed: AtomicU64,
     matched_domain_entries: Mutex<HashSet<String>>,
     matched_cidr_entries: Mutex<HashSet<String>>,
+    exclude_names: Mutex<NameStats>,
+    input_names: Mutex<NameStats>,
     start: Mutex<Instant>,
+}
+
+/// What repeated queries and the cache did for the names of one list.
+#[derive(Default)]
+struct NameStats {
+    /// Names that were queried repeatedly.
+    names: u64,
+    queries: u64,
+    extra_addresses: u64,
+    longest_gap: u32,
+    at_maximum: u64,
+    uses_cache: bool,
+    remembered_addresses: usize,
+    longest_absence: Option<u64>,
+}
+
+impl NameStats {
+    /// Formats the summary lines. Features that were not used have none.
+    fn summarise(&self, list: &str) -> String {
+        let mut out = String::new();
+        if self.names > 0 {
+            out.push_str(&format!(
+                "{:<17}{} for {} names ({:.1} per name), {} extra addresses, longest gap {}, {} at maximum\n",
+                format!("{list} queries:"),
+                self.queries,
+                self.names,
+                self.queries as f64 / self.names as f64,
+                self.extra_addresses,
+                self.longest_gap,
+                self.at_maximum,
+            ));
+        }
+        if self.uses_cache {
+            let absence = match self.longest_absence.map(|seconds| seconds / 60) {
+                None => String::new(),
+                Some(minutes) if minutes < 120 => format!(", longest absence {minutes} min"),
+                Some(minutes) => format!(", longest absence {} h", minutes / 60),
+            };
+            out.push_str(&format!(
+                "{:<17}{} remembered addresses added{absence}\n",
+                format!("{list} cache:"),
+                self.remembered_addresses,
+            ));
+        }
+        out
+    }
 }
 
 impl Metrics {
@@ -70,6 +120,8 @@ impl Metrics {
             duplicate_ips_collapsed: AtomicU64::new(0),
             matched_domain_entries: Mutex::new(HashSet::new()),
             matched_cidr_entries: Mutex::new(HashSet::new()),
+            exclude_names: Mutex::default(),
+            input_names: Mutex::default(),
             start: Mutex::new(Instant::now()),
         }
     }
@@ -82,6 +134,33 @@ impl Metrics {
     /// Increments the resolved IP counter by one.
     pub fn add_resolved_ip(&self) {
         self.resolved_ips.fetch_add(1, Relaxed);
+    }
+
+    fn name_stats(&self, is_excluded: bool) -> MutexGuard<'_, NameStats> {
+        let stats = if is_excluded {
+            &self.exclude_names
+        } else {
+            &self.input_names
+        };
+        stats.lock().unwrap()
+    }
+
+    /// Call this for each name that was queried repeatedly.
+    pub fn record_queries(&self, is_excluded: bool, name: &QueryStats) {
+        let mut stats = self.name_stats(is_excluded);
+        stats.names += 1;
+        stats.queries += u64::from(name.queries);
+        stats.extra_addresses += u64::from(name.extra_addresses);
+        stats.longest_gap = stats.longest_gap.max(name.longest_gap);
+        stats.at_maximum += u64::from(name.at_maximum);
+    }
+
+    /// Call this for each name looked up in the cache.
+    pub fn record_remembered(&self, is_excluded: bool, name: &Remembered) {
+        let mut stats = self.name_stats(is_excluded);
+        stats.uses_cache = true;
+        stats.remembered_addresses += name.addresses.len();
+        stats.longest_absence = stats.longest_absence.max(name.longest_absence);
     }
 
     /// Call this for each entry commented out because an active network
@@ -274,6 +353,10 @@ impl Metrics {
             }
             (false, false) => {}
         }
+
+        // Lines about repeated queries and the cache (omitted when not used)
+        out.push_str(&self.name_stats(true).summarise("Exclude"));
+        out.push_str(&self.name_stats(false).summarise("Input"));
 
         // Excluded line
         if excluded_lines == 0 {

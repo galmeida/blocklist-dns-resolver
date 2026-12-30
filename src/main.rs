@@ -1,4 +1,5 @@
 mod blocklist;
+mod cache;
 mod cli;
 mod error;
 mod exclusion;
@@ -9,8 +10,9 @@ mod stdin_reader;
 use std::collections::HashSet;
 use std::io::{BufWriter, Write};
 use std::net::IpAddr;
+use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hickory_resolver::TokioResolver;
 use tokio::task::JoinSet;
@@ -18,10 +20,12 @@ use tracing::Level;
 use tracing_subscriber::{filter::Targets, prelude::*};
 
 use crate::blocklist::{Row, LISTED_DIRECTLY};
-use crate::cli::LogLevel;
+use crate::cache::AddressCache;
+use crate::cli::{Cli, LogLevel};
 use crate::error::ResolveError;
 use crate::exclusion::ExclusionConfig;
 use crate::metrics::Metrics;
+use crate::resolver::QueryLimits;
 use crate::stdin_reader::Input;
 
 /// Aggregates a set of distinct non-zero exit codes into a single exit code.
@@ -34,6 +38,51 @@ pub(crate) fn aggregate_exit_codes(codes: &HashSet<i32>) -> i32 {
         0 => 0,
         1 => *codes.iter().next().unwrap(),
         _ => error::EXIT_MULTIPLE_ERRORS,
+    }
+}
+
+/// How to find the addresses of the names of one list.
+struct ListSettings {
+    limits: QueryLimits,
+    /// How long remembered addresses count, in seconds. 0 turns the cache off.
+    cache_ttl: u64,
+}
+
+struct Settings {
+    max_concurrent: usize,
+    /// For names in the exclusion file or that match one of its wildcards.
+    exclude: ListSettings,
+    /// For all other names.
+    input: ListSettings,
+}
+
+impl Settings {
+    fn from_args(args: &Cli) -> Self {
+        let list = |confirm, max, ttl_minutes| ListSettings {
+            limits: QueryLimits { confirm, max },
+            cache_ttl: u64::from(ttl_minutes) * 60,
+        };
+        Self {
+            max_concurrent: args.threads as usize,
+            exclude: list(
+                args.exclude_confirm_queries,
+                args.exclude_max_queries,
+                args.exclude_cache_ttl,
+            ),
+            input: list(
+                args.input_confirm_queries,
+                args.input_max_queries,
+                args.input_cache_ttl,
+            ),
+        }
+    }
+
+    fn of_list(&self, is_excluded: bool) -> &ListSettings {
+        if is_excluded {
+            &self.exclude
+        } else {
+            &self.input
+        }
     }
 }
 
@@ -79,6 +128,21 @@ fn plan_lookups<'a>(
     required.chain(others)
 }
 
+/// Reads the cache file. If that fails, logs the error and returns `None`, so
+/// that the run continues without a cache and leaves the file alone.
+fn load_cache(path: &Path) -> Option<(&Path, AddressCache)> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    match AddressCache::load(path, now) {
+        Ok(cache) => Some((path, cache)),
+        Err(err) => {
+            tracing::error!("cannot read cache file '{}': {err}", path.display());
+            None
+        }
+    }
+}
+
 /// Prints an error to the log and returns its exit code.
 fn log_error(err: &ResolveError) -> i32 {
     let (message, exit_code) = error::handle_error(err);
@@ -101,16 +165,17 @@ async fn log_progress(metrics: Arc<Metrics>) {
     }
 }
 
-/// Resolves names concurrently, at most `max_concurrent` at a time, and adds
-/// their addresses to `blocked` and `excluded`.
+/// Resolves names concurrently, and adds their addresses, including the ones
+/// remembered in the cache, to `blocked` and `excluded`.
 ///
 /// Returns the exit codes of the names that failed, or a message if a name from
 /// the exclusion file failed, even in part: without all its addresses, the
 /// blocklist could block what the user wants to protect.
 async fn resolve_names(
     mut lookups: impl Iterator<Item = Lookup<'_>>,
-    max_concurrent: usize,
+    settings: &Settings,
     resolver: &Arc<TokioResolver>,
+    mut cache: Option<&mut AddressCache>,
     blocked: &mut Vec<Row>,
     excluded: &mut Vec<Row>,
     metrics: &Metrics,
@@ -118,7 +183,7 @@ async fn resolve_names(
     let mut error_codes = HashSet::new();
     let mut tasks = JoinSet::new();
     loop {
-        while tasks.len() < max_concurrent {
+        while tasks.len() < settings.max_concurrent {
             let Some(lookup) = lookups.next() else { break };
             let Lookup {
                 listed,
@@ -126,21 +191,56 @@ async fn resolve_names(
                 required,
                 ..
             } = lookup;
+            let limits = settings.of_list(excluded.is_some()).limits;
             let name = lookup.name.to_owned();
             let resolver = Arc::clone(resolver);
             tasks.spawn(async move {
                 let policy = resolver::RetryPolicy::default();
-                let result = resolver::resolve_domain_with_retry(&name, &resolver, &policy).await;
-                (name, listed, excluded, required, result)
+                let mut result =
+                    resolver::resolve_domain_with_retry(&name, &resolver, &policy).await;
+                let mut stats = None;
+                if let Ok(result) = &mut result {
+                    if limits.confirm > 0 && result.failed_lookups.is_empty() {
+                        let query = || resolver::resolve_domain(&name, &resolver);
+                        stats = Some(resolver::confirm_addresses(result, limits, query).await);
+                    }
+                }
+                (name, listed, excluded, required, result, stats)
             });
         }
         let Some(finished) = tasks.join_next().await else {
             return Ok(error_codes);
         };
-        let (name, listed_id, excluded_id, required, result) = finished.expect("task panicked");
+        let (name, listed_id, excluded_id, required, result, stats) =
+            finished.expect("task panicked");
 
-        let result = match result {
-            Ok(result) => result,
+        let mut found: Vec<IpAddr> = Vec::new();
+        match result {
+            Ok(result) => {
+                for failed in &result.failed_lookups {
+                    if required {
+                        metrics.add_exclusion_error(&failed.error);
+                        return Err(format!(
+                            "failed to resolve exclusion domain '{name}' — {failed}"
+                        ));
+                    }
+                    tracing::warn!("incomplete result for '{name}': {failed}");
+                }
+                for warning in &result.warnings {
+                    tracing::warn!("{warning}");
+                }
+                if listed_id.is_some() {
+                    metrics.add_resolved_domain();
+                }
+                if result.ipv4_addresses.is_empty() && result.ipv6_addresses.is_empty() {
+                    tracing::warn!("no IP addresses found for '{name}'");
+                    if listed_id.is_some() {
+                        error_codes.insert(3);
+                    }
+                }
+                found.extend(result.ipv4_addresses.into_iter().map(IpAddr::V4));
+                found.extend(result.ipv6_addresses.into_iter().map(IpAddr::V6));
+            }
             Err(err) if required => {
                 metrics.add_exclusion_error(&err);
                 return Err(format!(
@@ -150,36 +250,37 @@ async fn resolve_names(
             Err(err) => {
                 metrics.add_error(&err);
                 error_codes.insert(log_error(&err));
-                continue;
             }
-        };
-        for failed in &result.failed_lookups {
-            if required {
-                metrics.add_exclusion_error(&failed.error);
-                return Err(format!(
-                    "failed to resolve exclusion domain '{name}' — {failed}"
-                ));
-            }
-            tracing::warn!("incomplete result for '{name}': {failed}");
-        }
-        for warning in &result.warnings {
-            tracing::warn!("{warning}");
         }
         if listed_id.is_some() {
-            metrics.add_resolved_domain();
-        }
-        if result.ipv4_addresses.is_empty() && result.ipv6_addresses.is_empty() {
-            tracing::warn!("no IP addresses found for '{name}'");
-            if listed_id.is_some() {
-                error_codes.insert(3);
+            for _ in &found {
+                metrics.add_resolved_ip();
             }
         }
 
-        let ipv4 = result.ipv4_addresses.into_iter().map(IpAddr::V4);
-        let ipv6 = result.ipv6_addresses.into_iter().map(IpAddr::V6);
-        for ip in ipv4.chain(ipv6) {
+        let is_excluded = excluded_id.is_some();
+        let cache_ttl = settings.of_list(is_excluded).cache_ttl;
+        let mut remembered = cache::Remembered::default();
+        if let Some(cache) = cache.as_mut().filter(|_| cache_ttl > 0) {
+            remembered = cache.update(&name, &found, cache_ttl);
+            metrics.record_remembered(is_excluded, &remembered);
+        }
+        if let Some(stats) = &stats {
+            metrics.record_queries(is_excluded, stats);
+        }
+        let queries = stats.map_or(1, |stats| stats.queries);
+        let longest_gap = stats.map_or(0, |stats| stats.longest_gap);
+        if stats.is_some_and(|stats| stats.extra_addresses > 0) || !remembered.addresses.is_empty()
+        {
+            tracing::info!(
+                "{name}: {queries} queries, {} addresses, longest gap {longest_gap}, {} remembered",
+                found.len(),
+                remembered.addresses.len(),
+            );
+        }
+
+        for ip in found.into_iter().chain(remembered.addresses) {
             if let Some(id) = listed_id {
-                metrics.add_resolved_ip();
                 blocked.push(Row::from_ip(ip, id));
             }
             if let Some(id) = excluded_id {
@@ -273,11 +374,20 @@ async fn main() {
         .collect();
     let mut excluded = std::mem::take(&mut exclusions.networks);
 
+    let settings = Settings::from_args(&args);
+    let max_ttl = settings.exclude.cache_ttl.max(settings.input.cache_ttl);
+    let mut cache = args
+        .cache
+        .as_deref()
+        .filter(|_| max_ttl > 0)
+        .and_then(load_cache);
+
     let progress = tokio::spawn(log_progress(Arc::clone(&metrics)));
     let error_codes = resolve_names(
         plan_lookups(&names, &exclusions),
-        args.threads as usize,
+        &settings,
         &resolver,
+        cache.as_mut().map(|(_, cache)| cache),
         &mut blocked,
         &mut excluded,
         &metrics,
@@ -301,6 +411,11 @@ async fn main() {
     )
     .and_then(|()| out.flush())
     .expect("failed to write to stdout");
+    if let Some((path, cache)) = &cache {
+        if let Err(err) = cache.save(path, max_ttl) {
+            tracing::error!("cannot write cache file '{}': {err}", path.display());
+        }
+    }
     let exit_code = aggregate_exit_codes(&error_codes);
 
     if effective != LogLevel::None {

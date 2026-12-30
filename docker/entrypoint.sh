@@ -8,6 +8,12 @@ FETCH_INTERVAL="${FETCH_INTERVAL:-43200}"
 DNS_SERVER="${DNS_SERVER:-}" # empty: use the system resolver
 THREADS="${THREADS:-50}"
 OUTPUT_FILE="${OUTPUT_FILE:-blocklist.txt}"
+EXCLUDE_CONFIRM_QUERIES="${EXCLUDE_CONFIRM_QUERIES:-4}"
+EXCLUDE_MAX_QUERIES="${EXCLUDE_MAX_QUERIES:-20}"
+EXCLUDE_CACHE_TTL="${EXCLUDE_CACHE_TTL:-10080}"
+INPUT_CONFIRM_QUERIES="${INPUT_CONFIRM_QUERIES:-0}"
+INPUT_MAX_QUERIES="${INPUT_MAX_QUERIES:-20}"
+INPUT_CACHE_TTL="${INPUT_CACHE_TTL:-360}"
 
 CONFIG_DIR="${CONFIG_DIR:-/config}"
 DATA_DIR="${DATA_DIR:-/data}"
@@ -19,6 +25,7 @@ CACHE_DIR="$DATA_DIR/sources"
 OUTPUT="$DATA_DIR/$OUTPUT_FILE"
 SUCCESS_FILE="$DATA_DIR/last-success"
 FETCH_FILE="$DATA_DIR/last-fetch"
+DNS_CACHE_FILE="$DATA_DIR/dns-cache.txt"
 
 workdir=""
 tmpfile=""
@@ -67,6 +74,13 @@ is_uint() {
 check_positive() {
 	if ! is_uint "$2" || [ "$2" -eq 0 ]; then
 		error "$1 must be a positive integer, got '$2'"
+		exit 1
+	fi
+}
+
+check_not_negative() {
+	if ! is_uint "$2"; then
+		error "$1 must be 0 or a positive integer, got '$2'"
 		exit 1
 	fi
 }
@@ -259,7 +273,13 @@ collect_domains() {
 # resolver did not get to resolve anything (no summary on stderr) or reports
 # an internal error.
 resolve() {
-	set -- --threads "$THREADS"
+	set -- --threads "$THREADS" --cache "$DNS_CACHE_FILE" \
+		--exclude-confirm-queries "$EXCLUDE_CONFIRM_QUERIES" \
+		--exclude-max-queries "$EXCLUDE_MAX_QUERIES" \
+		--exclude-cache-ttl "$EXCLUDE_CACHE_TTL" \
+		--input-confirm-queries "$INPUT_CONFIRM_QUERIES" \
+		--input-max-queries "$INPUT_MAX_QUERIES" \
+		--input-cache-ttl "$INPUT_CACHE_TTL"
 	if [ -n "$DNS_SERVER" ]; then
 		set -- "$@" --server "$DNS_SERVER"
 	fi
@@ -290,6 +310,7 @@ resolve() {
 	failed=$(sed -n 's/^Failed: *\([0-9][0-9]*\) input domains.*/\1/p' "$workdir/resolver.log")
 	breakdown=$(sed -n 's/^Failed: *[0-9][0-9]* input domains (\(.*\))$/\1/p' "$workdir/resolver.log")
 	excluded_failed=$(sed -n 's/^[A-Za-z: ]*\([0-9][0-9]*\) exclusion entries (\(.*\))$/\1 (\2)/p' "$workdir/resolver.log")
+	resolve_time=$(sed -n 's/^Time: *//p' "$workdir/resolver.log")
 	failed=${failed:-0}
 	total=$((resolved + failed))
 	if [ "$failed" -gt 0 ]; then
@@ -297,6 +318,12 @@ resolve() {
 	fi
 	if [ -n "$excluded_failed" ]; then
 		warn "exclusion entries did not resolve: $excluded_failed"
+	fi
+	# Show what repeated queries and the cache did, to help choose the settings.
+	sed -n '/^Exclude [a-z]*:/p; /^Input [a-z]*:/p' "$workdir/resolver.log"
+	cache_error=$(sed -n "s/$esc\[[0-9;]*m//g; s/^.*ERROR [^:]*: \(cannot [a-z]* cache file\)/\1/p" "$workdir/resolver.log")
+	if [ -n "$cache_error" ]; then
+		warn "$cache_error"
 	fi
 }
 
@@ -343,7 +370,7 @@ publish() {
 		return 1
 	fi
 	tmpfile=""
-	log "updated $OUTPUT: $output_count output entries from $input_count input entries, $source_count sources"
+	log "updated $OUTPUT: $output_count output entries from $input_count input entries, $source_count sources, resolved in $resolve_time"
 	write_stamp "$SUCCESS_FILE"
 }
 
@@ -364,6 +391,12 @@ run_once() {
 check_positive RESOLVE_INTERVAL "$RESOLVE_INTERVAL"
 check_positive FETCH_INTERVAL "$FETCH_INTERVAL"
 check_positive THREADS "$THREADS"
+check_positive EXCLUDE_MAX_QUERIES "$EXCLUDE_MAX_QUERIES"
+check_positive INPUT_MAX_QUERIES "$INPUT_MAX_QUERIES"
+check_not_negative EXCLUDE_CONFIRM_QUERIES "$EXCLUDE_CONFIRM_QUERIES"
+check_not_negative INPUT_CONFIRM_QUERIES "$INPUT_CONFIRM_QUERIES"
+check_not_negative EXCLUDE_CACHE_TTL "$EXCLUDE_CACHE_TTL"
+check_not_negative INPUT_CACHE_TTL "$INPUT_CACHE_TTL"
 
 log "starting: resolve interval ${RESOLVE_INTERVAL}s, fetch interval ${FETCH_INTERVAL}s, server ${DNS_SERVER:-system resolver}, output $OUTPUT"
 while :; do

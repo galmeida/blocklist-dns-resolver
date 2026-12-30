@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use hickory_resolver::config::{NameServerConfig, ResolverConfig};
+use hickory_resolver::config::{NameServerConfig, ResolverConfig, ResolverOpts};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::net::{DnsError, NetError};
 use hickory_resolver::proto::op::ResponseCode;
@@ -136,6 +136,82 @@ pub async fn resolve_domain_with_retry(
     retry_with_backoff(domain, policy, || resolve_domain(domain, resolver)).await
 }
 
+/// How often to query a name whose answers may contain only part of its
+/// addresses.
+#[derive(Clone, Copy)]
+pub struct QueryLimits {
+    /// Stop when this many queries in a row found no new address.
+    pub confirm: u32,
+    /// The most queries for a name, including the first one.
+    pub max: u32,
+}
+
+/// What the repeated queries of a name found.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct QueryStats {
+    /// All queries, including the first one.
+    pub queries: u32,
+    /// Addresses that were not in the first answer.
+    pub extra_addresses: u32,
+    /// The most queries in a row that found nothing new before one still did.
+    pub longest_gap: u32,
+    /// Whether the maximum was reached before the addresses were confirmed.
+    pub at_maximum: bool,
+}
+
+/// Repeats a query, adding new addresses to `result`, until the limits are
+/// reached. A failure ends this too, because the first query has already
+/// succeeded.
+pub(crate) async fn confirm_addresses<F, Fut>(
+    result: &mut ResolveResult,
+    limits: QueryLimits,
+    mut query: F,
+) -> QueryStats
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<ResolveResult, ResolveError>>,
+{
+    let mut stats = QueryStats {
+        queries: 1,
+        extra_addresses: 0,
+        longest_gap: 0,
+        at_maximum: false,
+    };
+    let mut gap = 0;
+    while gap < limits.confirm {
+        if stats.queries >= limits.max {
+            stats.at_maximum = true;
+            break;
+        }
+        stats.queries += 1;
+        let Ok(more) = query().await else { break };
+        let added = add_new(&mut result.ipv4_addresses, more.ipv4_addresses)
+            + add_new(&mut result.ipv6_addresses, more.ipv6_addresses);
+        if added == 0 {
+            gap += 1;
+        } else {
+            stats.extra_addresses += added;
+            stats.longest_gap = stats.longest_gap.max(gap);
+            gap = 0;
+        }
+        if !more.failed_lookups.is_empty() {
+            break;
+        }
+    }
+    stats
+}
+
+/// Adds the addresses that are not known yet, and returns how many there were.
+fn add_new<T: PartialEq>(known: &mut Vec<T>, addresses: Vec<T>) -> u32 {
+    let before = known.len();
+    for address in addresses {
+        if !known.contains(&address) {
+            known.push(address);
+        }
+    }
+    (known.len() - before) as u32
+}
+
 /// Converts a domain name to the form used for comparing and resolving names:
 /// ASCII lower case, without the final dot of a fully qualified name.
 ///
@@ -236,18 +312,26 @@ pub fn check_cname_chain(chain: &[String], new_domain: &str) -> Result<(), Resol
     Ok(())
 }
 
+/// Applies the options shared by both kinds of resolver.
+fn configure(options: &mut ResolverOpts) {
+    // Lets answers larger than 512 bytes arrive over UDP.
+    options.edns0 = true;
+    // A cached answer would hide the other addresses of a name when it is
+    // queried again.
+    options.cache_size = 0;
+}
+
 /// Builds a shared `Resolver` backed by the Tokio runtime.
 ///
 /// Call this once at startup and pass the resolver into every function that
 /// needs DNS lookups. `hickory-resolver`'s `Resolver` maintains a connection
 /// pool and is designed to be reused.
 ///
-/// Uses the system configuration, with EDNS enabled so that answers larger
-/// than 512 bytes can arrive over UDP.
+/// Uses the name servers of the system configuration.
 pub fn build_resolver() -> Result<TokioResolver, ResolveError> {
     let mut builder = TokioResolver::builder_tokio()
         .map_err(|e| ResolveError::internal_error(&format!("{e}")))?;
-    builder.options_mut().edns0 = true;
+    configure(builder.options_mut());
     builder
         .build()
         .map_err(|e| ResolveError::internal_error(&format!("{e}")))
@@ -279,9 +363,7 @@ pub(crate) fn parse_dns_server_address(addr: &str) -> Result<SocketAddr, Resolve
 /// specific upstream server instead of the system resolver.
 ///
 /// Constructs a `Resolver` with UDP and TCP name-server entries pointing
-/// at the given socket address, using default `ResolverOpts` except for EDNS,
-/// which is enabled so that answers larger than 512 bytes can arrive over UDP.
-/// TCP remains the fallback for answers that are still truncated.
+/// at the given socket address. TCP is the fallback for truncated answers.
 pub fn build_resolver_with_server(sock: SocketAddr) -> Result<TokioResolver, ResolveError> {
     let mut name_server = NameServerConfig::udp_and_tcp(sock.ip());
     for connection in &mut name_server.connections {
@@ -289,7 +371,7 @@ pub fn build_resolver_with_server(sock: SocketAddr) -> Result<TokioResolver, Res
     }
     let config = ResolverConfig::from_name_servers(vec![name_server]);
     let mut builder = TokioResolver::builder_with_config(config, TokioRuntimeProvider::default());
-    builder.options_mut().edns0 = true;
+    configure(builder.options_mut());
     builder
         .build()
         .map_err(|e| ResolveError::internal_error(&format!("{e}")))
@@ -1042,5 +1124,70 @@ mod tests {
         let partial = half_failed(servfail);
         let attempts = vec![Ok(partial.clone()), Ok(partial.clone())];
         assert_eq!(retry_over(attempts).await, (Ok(partial), 1));
+    }
+
+    /// Repeats a query over a fixed list of answers, given as the last number
+    /// of each address, starting from the answer 1. `None` is an error.
+    async fn confirm(confirm: u32, max: u32, answers: &[Option<u8>]) -> (Vec<u8>, QueryStats) {
+        let answer = |last| ResolveResult {
+            ipv4_addresses: vec![Ipv4Addr::new(192, 0, 2, last)],
+            ipv6_addresses: Vec::new(),
+            cname_chain: Vec::new(),
+            warnings: Vec::new(),
+            failed_lookups: Vec::new(),
+        };
+        let mut result = answer(1);
+        let mut answers = answers.iter();
+        let stats = confirm_addresses(&mut result, QueryLimits { confirm, max }, || {
+            let next = answers.next().expect("too many queries");
+            let error = || ResolveError::network_error("example.com", "query timed out");
+            std::future::ready(next.map(answer).ok_or_else(error))
+        })
+        .await;
+        let found = result.ipv4_addresses.iter().map(|ip| ip.octets()[3]);
+        (found.collect(), stats)
+    }
+
+    /// A new address restarts the count of queries without one.
+    #[tokio::test]
+    async fn test_new_address_restarts_the_count() {
+        let answers = [1, 1, 2, 1, 2, 3, 1, 2, 3].map(Some);
+        let (found, stats) = confirm(3, 20, &answers).await;
+        assert_eq!(found, [1, 2, 3]);
+        let expected = QueryStats {
+            queries: 10,
+            extra_addresses: 2,
+            longest_gap: 2,
+            at_maximum: false,
+        };
+        assert_eq!(stats, expected);
+    }
+
+    /// The maximum ends the queries even if new addresses keep appearing.
+    #[tokio::test]
+    async fn test_maximum_ends_the_queries() {
+        let (found, stats) = confirm(2, 4, &[2, 3, 4].map(Some)).await;
+        assert_eq!(found, [1, 2, 3, 4]);
+        assert_eq!((stats.queries, stats.at_maximum), (4, true));
+
+        let (found, stats) = confirm(2, 1, &[]).await;
+        assert_eq!(found, [1]);
+        assert_eq!((stats.queries, stats.at_maximum), (1, true));
+    }
+
+    /// Without confirm queries, there is only the first one.
+    #[tokio::test]
+    async fn test_no_confirm_queries() {
+        let (found, stats) = confirm(0, 20, &[]).await;
+        assert_eq!(found, [1]);
+        assert_eq!((stats.queries, stats.at_maximum), (1, false));
+    }
+
+    /// A failed query ends the loop, but keeps the addresses found before it.
+    #[tokio::test]
+    async fn test_error_ends_the_confirm_queries() {
+        let (found, stats) = confirm(4, 20, &[Some(2), None]).await;
+        assert_eq!(found, [1, 2]);
+        assert_eq!((stats.queries, stats.at_maximum), (3, false));
     }
 }
